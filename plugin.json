@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "local.mmsp-bridge",
   "name": {"default": "MMSP Bridge", "zh-CN": "MMSP 协议桥"},
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "local",
   "repository": "https://github.com/jieapi/AiCode",
   "description": {"default": "Local MMSP protocol bridge for AiCode. Node.js 22+ required. Locally built package; repository links to the host reference, not a published plugin release.", "zh-CN": "将 AiCode Chat Completions 转为 MMSP /stream，支持聊天、图片输入、工具调用及签名回放。需 Node.js 22+。本地构建包，repository 为宿主参考仓库，不是插件发布仓库。"},
