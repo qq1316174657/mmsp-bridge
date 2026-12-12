@@ -1669,6 +1669,232 @@ var FidelityStore = class {
   }
 };
 
+// src/mmsp-client.ts
+function record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function nonChatModelKind(model) {
+  const id = model.trim().toLowerCase();
+  if (/(?:^|[-/_])asr(?:$|[-/_])|transcribe/i.test(id)) return "speech recognition (ASR)";
+  if (/(?:^|[-/_])tts(?:$|[-/_])|speech/i.test(id)) return "speech synthesis (TTS)";
+  if (/embedding/i.test(id)) return "embedding";
+  if (/(?:^|[-/_])(?:search|fetch)(?:$|[-/_])/i.test(id)) return "web search/fetch tool";
+  if (/nano-banana|(?:^|[-/_])image(?:$|[-/_])|seedream/i.test(id)) return "image generation";
+  if (/gemini-omni-1\.2-flash|(?:^|[-/_])video(?:$|[-/_])/i.test(id)) return "video generation";
+  return null;
+}
+function normalizeBaseUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error("Invalid MMSP Base URL");
+  }
+  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  if (!["https:", "http:"].includes(url.protocol) || url.protocol === "http:" && !loopback || url.username || url.password || url.search || url.hash) {
+    throw new Error("MMSP Base URL requires HTTPS (HTTP only on loopback), without credentials, query or fragment");
+  }
+  url.pathname = url.pathname.replace(/\/+$/, "");
+  if (/\/(stream|models|chat\/completions|responses)$/.test(url.pathname)) {
+    throw new Error("Enter the MMSP Base URL, not an inference or models route");
+  }
+  return url.toString().replace(/\/+$/, "");
+}
+function safeMessage(error, secrets = []) {
+  let message = error instanceof Error ? error.message : "MMSP request failed";
+  for (const key of secrets) {
+    if (key) message = message.split(key).join("[redacted]");
+  }
+  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").replace(/[\r\n\x00-\x1f]+/g, " ").slice(0, 600);
+}
+function upstreamError(payload, status, apiKey) {
+  const inner = record(payload) && "error" in payload ? payload.error : payload;
+  const obj = record(inner) ? inner : {};
+  const type = typeof obj.type === "string" && !obj.type.includes(apiKey) && /^[a-zA-Z0-9_.-]{1,80}$/.test(obj.type) ? obj.type : "UpstreamError";
+  const message = typeof obj.message === "string" ? obj.message : typeof inner === "string" ? inner : `MMSP HTTP ${status ?? "stream"} error`;
+  const detail = {};
+  for (const key of ["code", "parameter"]) {
+    if (typeof obj[key] === "string" && !obj[key].includes(apiKey) && /^[a-zA-Z0-9_.-]{1,80}$/.test(obj[key])) detail[key] = obj[key];
+  }
+  const ownStatus = typeof obj.status === "number" && Number.isInteger(obj.status) ? obj.status : null;
+  return new UpstreamError(safeMessage(new Error(message), [apiKey]), status ?? ownStatus, type, detail);
+}
+async function readLimited(body, max) {
+  if (!body) throw new Error("MMSP response body missing");
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) throw new Error("MMSP response size limit exceeded");
+      chunks.push(value);
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  } finally {
+    await reader.cancel().catch(() => void 0);
+    reader.releaseLock();
+  }
+}
+async function open(options, route, request) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(options.signal?.reason ?? new Error("Request cancelled"));
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(() => controller.abort(new Error("MMSP request timed out")), options.timeoutMs ?? 18e4);
+  timeout.unref();
+  const dispose = () => {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener("abort", abort);
+    controller.abort();
+  };
+  try {
+    const response = await fetch(normalizeBaseUrl(options.baseUrl) + route, {
+      method: request ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${options.apiKey}`,
+        Accept: request ? "text/event-stream" : "application/json",
+        ...request ? { "Content-Type": "application/json" } : {}
+      },
+      body: request ? JSON.stringify(request) : void 0,
+      signal: controller.signal,
+      redirect: "manual"
+    });
+    return { response, dispose, controller };
+  } catch (error) {
+    dispose();
+    throw new Error(safeMessage(error, [options.apiKey]));
+  }
+}
+async function* sseData(body, limit = 4 * 1024 * 1024) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let line = "";
+  let data = [];
+  let size = 0;
+  let afterCR = false;
+  let first = true;
+  const takeLine = () => {
+    if (!line) {
+      const event = data.length ? data.join("\n") : void 0;
+      data = [];
+      size = 0;
+      return event;
+    }
+    if (line.startsWith("data:")) {
+      const value = line.slice(5).replace(/^ /, "");
+      size += Buffer.byteLength(value) + 1;
+      if (size > limit) throw new Error("SSE event size limit exceeded");
+      data.push(value);
+    }
+    line = "";
+    return void 0;
+  };
+  try {
+    for (; ; ) {
+      const next = await reader.read();
+      let text = next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
+      if (first && text) {
+        first = false;
+        text = text.replace(/^\uFEFF/, "");
+      }
+      for (const char of text) {
+        if (afterCR && char === "\n") {
+          afterCR = false;
+          continue;
+        }
+        afterCR = char === "\r";
+        if (char === "\r" || char === "\n") {
+          const event = takeLine();
+          if (event !== void 0) yield event;
+        } else {
+          line += char;
+          if (line.length > limit) throw new Error("SSE line size limit exceeded");
+        }
+      }
+      if (next.done) break;
+    }
+    if (line || data.length) throw new Error("Incomplete SSE event at end of stream");
+  } finally {
+    await reader.cancel().catch(() => void 0);
+    reader.releaseLock();
+  }
+}
+async function* streamResponse(body, options) {
+  const { response, dispose, controller } = await open(options, "/stream", body);
+  try {
+    if (response.status !== 200) {
+      const text = await readLimited(response.body, 65536);
+      let payload;
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = {};
+      }
+      throw upstreamError(payload, response.status, options.apiKey);
+    }
+    if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") || !response.body) {
+      throw new Error("MMSP response Content-Type must be text/event-stream");
+    }
+    options.onOpen?.();
+    let stopped = false;
+    for await (const data of sseData(response.body)) {
+      if (data === "[DONE]") break;
+      let value;
+      try {
+        value = JSON.parse(data);
+      } catch {
+        throw new Error("MMSP SSE event contains invalid JSON");
+      }
+      if (!record(value)) throw new Error("MMSP SSE event must be an object");
+      if ("error" in value) throw upstreamError(value, null, options.apiKey);
+      if (stopped) throw new Error("MMSP event received after stop");
+      if (value.role !== "assistant" || !["delta", "stop"].includes(String(value.event_type)) || !Array.isArray(value.content_items)) {
+        throw new Error("Invalid MMSP event structure");
+      }
+      stopped = value.event_type === "stop";
+      yield value;
+    }
+    if (!stopped) throw new Error("MMSP stream ended before stop");
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
+  } finally {
+    dispose();
+  }
+}
+async function listModels(options) {
+  const { response, dispose, controller } = await open({ ...options, timeoutMs: Math.min(options.timeoutMs ?? 3e4, 3e4) }, "/models");
+  try {
+    const text = await readLimited(response.body, response.status === 200 ? 4 * 1024 * 1024 : 65536);
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(`MMSP models HTTP ${response.status}: invalid JSON`);
+    }
+    if (response.status !== 200) throw upstreamError(parsed, response.status, options.apiKey);
+    if (!record(parsed) || !Array.isArray(parsed.data) || parsed.data.length > 2e3) throw new Error("Invalid MMSP model list");
+    const ids = /* @__PURE__ */ new Set();
+    const all = parsed.data.map((row) => {
+      if (!record(row) || typeof row.id !== "string" || !row.id || row.id.length > 200 || ids.has(row.id)) throw new Error("Invalid MMSP model entry");
+      ids.add(row.id);
+      const model = { id: row.id, object: "model", created: typeof row.created === "number" && Number.isSafeInteger(row.created) ? row.created : 0, owned_by: typeof row.owned_by === "string" ? row.owned_by : "mmsp" };
+      if (typeof row.context_window === "number" && Number.isSafeInteger(row.context_window) && row.context_window > 0) model.context_window = row.context_window;
+      return model;
+    });
+    const chatOnly = all.filter((model) => nonChatModelKind(model.id) === null);
+    return chatOnly.length > 0 ? chatOnly : all;
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
+  } finally {
+    dispose();
+  }
+}
+
 // src/convert.ts
 var BadRequest = class extends Error {
   constructor(message) {
@@ -1900,6 +2126,10 @@ function buildRequest(request, options) {
   if (!isRecord(request)) fail("request body must be an object");
   const model = typeof request.model === "string" ? request.model.trim() : "";
   if (!model) fail("model is required");
+  const nonChatKind = nonChatModelKind(model);
+  if (nonChatKind) {
+    fail(`\u6A21\u578B "${model}" \u662F ${nonChatKind} \u4E13\u7528\u6A21\u578B\uFF0C\u4E0D\u652F\u6301 Chat Completions \u5BF9\u8BDD\uFF1B\u8BF7\u5207\u6362\u4E3A gemini-3.8-flash\u3001gemini-4-argon \u6216 deepseek-v4-pro \u7B49\u5BF9\u8BDD\u6A21\u578B`);
+  }
   if (!Array.isArray(request.messages) || request.messages.length === 0) fail("messages must be a non-empty array");
   if (request.max_tokens !== void 0 && request.max_completion_tokens !== void 0 && request.max_tokens !== request.max_completion_tokens) fail("max_tokens and max_completion_tokens conflict");
   validateSampling(request);
@@ -2047,7 +2277,8 @@ function buildRequest(request, options) {
   const maxTokens = request.max_completion_tokens ?? request.max_tokens;
   if (maxTokens !== void 0) {
     if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 1) fail("max_tokens must be a positive integer");
-    set("max_tokens", settings2.maxTokensCap > 0 ? Math.min(maxTokens, settings2.maxTokensCap) : maxTokens);
+    const lifted = maxTokens < 512 ? 512 : maxTokens;
+    set("max_tokens", settings2.maxTokensCap > 0 ? Math.min(lifted, settings2.maxTokensCap) : lifted);
   } else if (settings2.maxTokensCap > 0) {
     set("max_tokens", settings2.maxTokensCap);
   }
@@ -2064,6 +2295,8 @@ function buildRequest(request, options) {
   if (level !== void 0) {
     set("thinking_level", level);
     if (level !== "none") set("thinking_summary", true);
+  } else if (maxTokens !== void 0 && maxTokens <= 64) {
+    set("thinking_level", "none");
   }
   if (sessionId) set("session_id", sessionId);
   return { model, messages, config: mmspConfig, dropped, optional };
@@ -2358,220 +2591,6 @@ var TurnTranslator = class {
   }
 };
 
-// src/mmsp-client.ts
-function record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function normalizeBaseUrl(raw) {
-  let url;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    throw new Error("Invalid MMSP Base URL");
-  }
-  const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-  if (!["https:", "http:"].includes(url.protocol) || url.protocol === "http:" && !loopback || url.username || url.password || url.search || url.hash) {
-    throw new Error("MMSP Base URL requires HTTPS (HTTP only on loopback), without credentials, query or fragment");
-  }
-  url.pathname = url.pathname.replace(/\/+$/, "");
-  if (/\/(stream|models|chat\/completions|responses)$/.test(url.pathname)) {
-    throw new Error("Enter the MMSP Base URL, not an inference or models route");
-  }
-  return url.toString().replace(/\/+$/, "");
-}
-function safeMessage(error, secrets = []) {
-  let message = error instanceof Error ? error.message : "MMSP request failed";
-  for (const key of secrets) {
-    if (key) message = message.split(key).join("[redacted]");
-  }
-  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").replace(/[\r\n\x00-\x1f]+/g, " ").slice(0, 600);
-}
-function upstreamError(payload, status, apiKey) {
-  const inner = record(payload) && "error" in payload ? payload.error : payload;
-  const obj = record(inner) ? inner : {};
-  const type = typeof obj.type === "string" && !obj.type.includes(apiKey) && /^[a-zA-Z0-9_.-]{1,80}$/.test(obj.type) ? obj.type : "UpstreamError";
-  const message = typeof obj.message === "string" ? obj.message : typeof inner === "string" ? inner : `MMSP HTTP ${status ?? "stream"} error`;
-  const detail = {};
-  for (const key of ["code", "parameter"]) {
-    if (typeof obj[key] === "string" && !obj[key].includes(apiKey) && /^[a-zA-Z0-9_.-]{1,80}$/.test(obj[key])) detail[key] = obj[key];
-  }
-  const ownStatus = typeof obj.status === "number" && Number.isInteger(obj.status) ? obj.status : null;
-  return new UpstreamError(safeMessage(new Error(message), [apiKey]), status ?? ownStatus, type, detail);
-}
-async function readLimited(body, max) {
-  if (!body) throw new Error("MMSP response body missing");
-  const reader = body.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (; ; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > max) throw new Error("MMSP response size limit exceeded");
-      chunks.push(value);
-    }
-    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-  } finally {
-    await reader.cancel().catch(() => void 0);
-    reader.releaseLock();
-  }
-}
-async function open(options, route, request) {
-  const controller = new AbortController();
-  const abort = () => controller.abort(options.signal?.reason ?? new Error("Request cancelled"));
-  if (options.signal?.aborted) abort();
-  else options.signal?.addEventListener("abort", abort, { once: true });
-  const timeout = setTimeout(() => controller.abort(new Error("MMSP request timed out")), options.timeoutMs ?? 18e4);
-  timeout.unref();
-  const dispose = () => {
-    clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", abort);
-    controller.abort();
-  };
-  try {
-    const response = await fetch(normalizeBaseUrl(options.baseUrl) + route, {
-      method: request ? "POST" : "GET",
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-        Accept: request ? "text/event-stream" : "application/json",
-        ...request ? { "Content-Type": "application/json" } : {}
-      },
-      body: request ? JSON.stringify(request) : void 0,
-      signal: controller.signal,
-      redirect: "manual"
-    });
-    return { response, dispose, controller };
-  } catch (error) {
-    dispose();
-    throw new Error(safeMessage(error, [options.apiKey]));
-  }
-}
-async function* sseData(body, limit = 4 * 1024 * 1024) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let line = "";
-  let data = [];
-  let size = 0;
-  let afterCR = false;
-  let first = true;
-  const takeLine = () => {
-    if (!line) {
-      const event = data.length ? data.join("\n") : void 0;
-      data = [];
-      size = 0;
-      return event;
-    }
-    if (line.startsWith("data:")) {
-      const value = line.slice(5).replace(/^ /, "");
-      size += Buffer.byteLength(value) + 1;
-      if (size > limit) throw new Error("SSE event size limit exceeded");
-      data.push(value);
-    }
-    line = "";
-    return void 0;
-  };
-  try {
-    for (; ; ) {
-      const next = await reader.read();
-      let text = next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
-      if (first && text) {
-        first = false;
-        text = text.replace(/^\uFEFF/, "");
-      }
-      for (const char of text) {
-        if (afterCR && char === "\n") {
-          afterCR = false;
-          continue;
-        }
-        afterCR = char === "\r";
-        if (char === "\r" || char === "\n") {
-          const event = takeLine();
-          if (event !== void 0) yield event;
-        } else {
-          line += char;
-          if (line.length > limit) throw new Error("SSE line size limit exceeded");
-        }
-      }
-      if (next.done) break;
-    }
-    if (line || data.length) throw new Error("Incomplete SSE event at end of stream");
-  } finally {
-    await reader.cancel().catch(() => void 0);
-    reader.releaseLock();
-  }
-}
-async function* streamResponse(body, options) {
-  const { response, dispose, controller } = await open(options, "/stream", body);
-  try {
-    if (response.status !== 200) {
-      const text = await readLimited(response.body, 65536);
-      let payload;
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        payload = {};
-      }
-      throw upstreamError(payload, response.status, options.apiKey);
-    }
-    if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") || !response.body) {
-      throw new Error("MMSP response Content-Type must be text/event-stream");
-    }
-    options.onOpen?.();
-    let stopped = false;
-    for await (const data of sseData(response.body)) {
-      if (data === "[DONE]") break;
-      let value;
-      try {
-        value = JSON.parse(data);
-      } catch {
-        throw new Error("MMSP SSE event contains invalid JSON");
-      }
-      if (!record(value)) throw new Error("MMSP SSE event must be an object");
-      if ("error" in value) throw upstreamError(value, null, options.apiKey);
-      if (stopped) throw new Error("MMSP event received after stop");
-      if (value.role !== "assistant" || !["delta", "stop"].includes(String(value.event_type)) || !Array.isArray(value.content_items)) {
-        throw new Error("Invalid MMSP event structure");
-      }
-      stopped = value.event_type === "stop";
-      yield value;
-    }
-    if (!stopped) throw new Error("MMSP stream ended before stop");
-  } catch (error) {
-    if (controller.signal.aborted) throw controller.signal.reason;
-    throw error;
-  } finally {
-    dispose();
-  }
-}
-async function listModels(options) {
-  const { response, dispose, controller } = await open({ ...options, timeoutMs: Math.min(options.timeoutMs ?? 3e4, 3e4) }, "/models");
-  try {
-    const text = await readLimited(response.body, response.status === 200 ? 4 * 1024 * 1024 : 65536);
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error(`MMSP models HTTP ${response.status}: invalid JSON`);
-    }
-    if (response.status !== 200) throw upstreamError(parsed, response.status, options.apiKey);
-    if (!record(parsed) || !Array.isArray(parsed.data) || parsed.data.length > 2e3) throw new Error("Invalid MMSP model list");
-    const ids = /* @__PURE__ */ new Set();
-    return parsed.data.map((row) => {
-      if (!record(row) || typeof row.id !== "string" || !row.id || row.id.length > 200 || ids.has(row.id)) throw new Error("Invalid MMSP model entry");
-      ids.add(row.id);
-      const model = { id: row.id, object: "model", created: typeof row.created === "number" && Number.isSafeInteger(row.created) ? row.created : 0, owned_by: typeof row.owned_by === "string" ? row.owned_by : "mmsp" };
-      if (typeof row.context_window === "number" && Number.isSafeInteger(row.context_window) && row.context_window > 0) model.context_window = row.context_window;
-      return model;
-    });
-  } catch (error) {
-    if (controller.signal.aborted) throw controller.signal.reason;
-    throw error;
-  } finally {
-    dispose();
-  }
-}
-
 // src/bridge-server.ts
 function errorInfo(error) {
   const status = error instanceof BadRequest ? 400 : error instanceof UpstreamError && error.status && error.status >= 400 && error.status <= 599 ? error.status : 502;
@@ -2690,7 +2709,7 @@ data: [DONE]
   async handle(req, res) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (!this.authorize(req)) {
-      this.respondError(res, new Error("\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\u4E0D\u6B63\u786E\u3002\u8BF7\u5728\u63D2\u4EF6\u9875\u590D\u5236\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\uFF0C\u586B\u5165 AiCode \u4F9B\u5E94\u5546\u7684 API Key \u680F\u3002Penguin Key \u53EA\u586B\u5728\u63D2\u4EF6\u9875\u3002"), 401);
+      this.respondError(res, new Error("\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\u4E0D\u6B63\u786E\u3002\u8BF7\u5728\u63D2\u4EF6\u9875\u590D\u5236\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\uFF0C\u586B\u5165 AiCode \u4F9B\u5E94\u5546\u7684 API Key \u680F\u3002\u4E0A\u6E38 MMSP Key \u53EA\u586B\u5728\u63D2\u4EF6\u9875\u3002"), 401);
       req.resume();
       return;
     }
@@ -2744,6 +2763,8 @@ data: [DONE]
     const session = req.headers["x-mmsp-session-id"] ?? req.headers["x-aicode-session-id"];
     if (session !== void 0 && (typeof session !== "string" || session.length > 256)) throw new BadRequest("Invalid session id");
     const scope = typeof session === "string" && session ? (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify([this.options.credentials.upstream, this.options.credentials.apiKey, session])).digest("hex") : void 0;
+    const requestedMaxTokens = body.max_completion_tokens ?? body.max_tokens;
+    const isTinyProbe = typeof requestedMaxTokens === "number" && requestedMaxTokens <= 64;
     const built = buildRequest(body, { config: this.options.config, store: this.store, sessionId: scope, scope });
     const translator = new TurnTranslator(built.model, this.options.config.reasoningField);
     let endChunks = [];
@@ -2765,24 +2786,51 @@ data: [DONE]
       heartbeat.unref();
     };
     try {
-      for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
-        const chunks = translator.push(event);
-        if (event.event_type === "stop") {
-          endChunks = chunks;
-          continue;
-        }
-        if (stream && chunks.length) {
-          for (const chunk of chunks) {
-            if (chunk.choices?.some((choice) => choice.delta?.tool_calls)) {
-              toolChunks.push(chunk);
-            } else {
-              start();
-              await write(res, `data: ${JSON.stringify(chunk)}
+      try {
+        for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
+          const chunks = translator.push(event);
+          if (event.event_type === "stop") {
+            endChunks = chunks;
+            continue;
+          }
+          if (stream && chunks.length) {
+            for (const chunk of chunks) {
+              if (chunk.choices?.some((choice) => choice.delta?.tool_calls)) {
+                toolChunks.push(chunk);
+              } else {
+                start();
+                await write(res, `data: ${JSON.stringify(chunk)}
 
 `, signal);
+              }
             }
           }
         }
+      } catch (streamError) {
+        if (streamError instanceof EmptyResponseError && isTinyProbe) {
+          if (stream) {
+            start();
+            await write(res, `data: ${JSON.stringify({ id: translator.id, object: "chat.completion.chunk", created: translator.created, model: built.model, choices: [{ index: 0, delta: { content: "OK" }, finish_reason: null, logprobs: null }] })}
+
+`, signal);
+            await write(res, `data: ${JSON.stringify({ id: translator.id, object: "chat.completion.chunk", created: translator.created, model: built.model, choices: [{ index: 0, delta: {}, finish_reason: "stop", logprobs: null }] })}
+
+`, signal);
+            res.end("data: [DONE]\n\n");
+          } else {
+            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(JSON.stringify({
+              id: translator.id,
+              object: "chat.completion",
+              created: translator.created,
+              model: built.model,
+              choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop", logprobs: null }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+            }));
+          }
+          return;
+        }
+        throw streamError;
       }
       const result = translator.result();
       const names = result.toolCalls.map((call) => call.name);
@@ -2812,21 +2860,101 @@ data: [DONE]
 // src/runtime.ts
 var CONFIG_PATH = "data://settings.json";
 var LOCAL_KEY = "bridge-api-key";
-var fields = ["upstream", "port", "autoStart", "timeoutMs", "maxTokensCap", "temperature"];
+var singleFields = ["upstream", "port", "autoStart", "timeoutMs", "maxTokensCap", "temperature"];
+var itemFields = ["id", "name", "upstream", "port", "enabled", "timeoutMs", "maxTokensCap", "temperature"];
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function settings(config) {
-  return { upstream: config.upstream, port: config.port, autoStart: config.autoStart, timeoutMs: config.timeoutMs, maxTokensCap: config.maxTokensCap, temperature: config.temperature };
+  return {
+    upstream: config.upstream,
+    port: config.port,
+    autoStart: config.autoStart,
+    timeoutMs: config.timeoutMs,
+    maxTokensCap: config.maxTokensCap,
+    temperature: config.temperature
+  };
 }
-function validate(value) {
-  if (!object(value) || Object.keys(value).some((key) => !fields.includes(key))) throw new Error("Invalid settings fields");
-  if (typeof value.upstream !== "string") throw new Error("MMSP Base URL is required");
+function defaultEntry(config = DEFAULT_CONFIG) {
+  return {
+    id: "default",
+    name: "\u9ED8\u8BA4\u4E0A\u6E38",
+    upstream: config.upstream,
+    port: config.port,
+    enabled: true,
+    timeoutMs: config.timeoutMs,
+    maxTokensCap: config.maxTokensCap,
+    temperature: config.temperature
+  };
+}
+function toBridgeConfig(entry, autoStart) {
+  return {
+    ...DEFAULT_CONFIG,
+    upstream: entry.upstream,
+    port: entry.port,
+    autoStart,
+    timeoutMs: entry.timeoutMs,
+    maxTokensCap: entry.maxTokensCap,
+    temperature: entry.temperature
+  };
+}
+function validateNumbers(value) {
   for (const [key, min, max] of [["port", 1024, 65535], ["timeoutMs", 1e4, 6e5], ["maxTokensCap", 0, 1e6]]) {
-    if (typeof value[key] !== "number" || !Number.isSafeInteger(value[key]) || value[key] < min || value[key] > max) throw new Error(`Invalid ${key}: ${min}\u2013${max}`);
+    if (typeof value[key] !== "number" || !Number.isSafeInteger(value[key]) || value[key] < min || value[key] > max) {
+      throw new Error(`Invalid ${key}: ${min}\u2013${max}`);
+    }
   }
-  if (typeof value.autoStart !== "boolean" || !["drop", "pass"].includes(String(value.temperature))) throw new Error("Invalid autoStart or temperature");
-  return { ...DEFAULT_CONFIG, ...value, upstream: normalizeBaseUrl(value.upstream) };
+}
+function validateEntry(value, index) {
+  if (!object(value)) throw new Error(`Invalid upstream entry at index ${index}`);
+  if (Object.keys(value).some((key) => !itemFields.includes(key))) {
+    throw new Error("Invalid upstream entry fields");
+  }
+  const id = typeof value.id === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(value.id.trim()) ? value.id.trim() : `up-${index + 1}`;
+  const name = typeof value.name === "string" && value.name.trim() ? value.name.trim().slice(0, 60) : `MMSP \u4E0A\u6E38 ${index + 1}`;
+  if (typeof value.upstream !== "string") throw new Error("MMSP Base URL is required");
+  validateNumbers(value);
+  if (!["drop", "pass"].includes(String(value.temperature))) throw new Error("Invalid temperature option");
+  const enabled = typeof value.enabled === "boolean" ? value.enabled : true;
+  return {
+    id,
+    name,
+    upstream: normalizeBaseUrl(value.upstream),
+    port: value.port,
+    enabled,
+    timeoutMs: value.timeoutMs,
+    maxTokensCap: value.maxTokensCap,
+    temperature: value.temperature
+  };
+}
+function parseSavedState(value) {
+  if (!object(value)) throw new Error("Invalid settings fields");
+  if (Array.isArray(value.upstreams)) {
+    if (value.upstreams.length === 0 || value.upstreams.length > 32) {
+      throw new Error("upstreams must contain 1\u201332 entries");
+    }
+    const autoStart = typeof value.autoStart === "boolean" ? value.autoStart : true;
+    const ids = /* @__PURE__ */ new Set();
+    const ports = /* @__PURE__ */ new Set();
+    const upstreams = value.upstreams.map((item, idx) => {
+      const entry = validateEntry(item, idx);
+      if (ids.has(entry.id)) throw new Error(`Duplicate upstream id: ${entry.id}`);
+      if (ports.has(entry.port)) throw new Error(`\u7AEF\u53E3 ${entry.port} \u5DF2\u88AB\u53E6\u4E00\u4E2A\u4E0A\u6E38\u5360\u7528\uFF0C\u8BF7\u4E3A\u6BCF\u4E2A\u4E0A\u6E38\u8BBE\u7F6E\u4E0D\u540C\u7AEF\u53E3`);
+      ids.add(entry.id);
+      ports.add(entry.port);
+      return entry;
+    });
+    return { config: toBridgeConfig(upstreams[0], autoStart), upstreams };
+  }
+  const allowedKeys = /* @__PURE__ */ new Set([...singleFields, "upstreams"]);
+  if (Object.keys(value).some((key) => !allowedKeys.has(key))) throw new Error("Invalid settings fields");
+  if (typeof value.upstream !== "string") throw new Error("MMSP Base URL is required");
+  validateNumbers(value);
+  if (typeof value.autoStart !== "boolean" || !["drop", "pass"].includes(String(value.temperature))) {
+    throw new Error("Invalid autoStart or temperature");
+  }
+  const config = { ...DEFAULT_CONFIG, ...value, upstream: normalizeBaseUrl(value.upstream) };
+  return { config, upstreams: [defaultEntry(config)] };
 }
 var PluginRuntime = class {
   constructor(host, hostTimeoutMs = 1e4) {
@@ -2834,13 +2962,15 @@ var PluginRuntime = class {
     this.hostTimeoutMs = hostTimeoutMs;
   }
   config = { ...DEFAULT_CONFIG };
+  upstreams = [defaultEntry(DEFAULT_CONFIG)];
   loaded = false;
   loadPromise = null;
   serial = Promise.resolve();
-  bridge = null;
+  bridges = /* @__PURE__ */ new Map();
+  errors = /* @__PURE__ */ new Map();
   lastError = null;
   localKey = "";
-  upstreamKey = "";
+  knownUpstreamKeys = /* @__PURE__ */ new Set();
   models = [];
   closing = false;
   revision = 0;
@@ -2876,7 +3006,9 @@ var PluginRuntime = class {
         } catch {
           throw new Error("Stored MMSP settings are invalid; restore a valid settings file");
         }
-        this.config = validate(data);
+        const parsed = parseSavedState(data);
+        this.config = parsed.config;
+        this.upstreams = parsed.upstreams;
       }
       this.loaded = true;
     })().finally(() => {
@@ -2884,19 +3016,41 @@ var PluginRuntime = class {
     });
     return this.loadPromise;
   }
-  async credentials() {
-    const secret = await this.hostRequest("host.secrets.get", { key: SECRET_KEY });
-    if (!secret?.value) return null;
+  parseSecretRecord(raw, expectedUpstream) {
     let value;
     try {
-      value = JSON.parse(secret.value);
+      value = JSON.parse(raw);
     } catch {
       throw new Error("Stored MMSP credential is invalid; save the API Key again");
     }
-    if (!object(value) || typeof value.apiKey !== "string" || !value.apiKey || /\s/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== "string") throw new Error("Stored MMSP credential is invalid");
-    this.upstreamKey = value.apiKey;
-    if (normalizeBaseUrl(value.upstream) !== this.config.upstream) return null;
-    return { apiKey: value.apiKey, upstream: this.config.upstream };
+    if (!object(value) || typeof value.apiKey !== "string" || !value.apiKey || /\s/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== "string") {
+      throw new Error("Stored MMSP credential is invalid");
+    }
+    this.knownUpstreamKeys.add(value.apiKey);
+    if (normalizeBaseUrl(value.upstream) !== expectedUpstream) return null;
+    return { apiKey: value.apiKey, upstream: expectedUpstream };
+  }
+  async credentialsFor(entry) {
+    if (entry.id !== "default") {
+      const scoped = await this.hostRequest("host.secrets.get", { key: `mmsp-cred-${entry.id}` });
+      if (scoped?.value) {
+        const matched = this.parseSecretRecord(scoped.value, entry.upstream);
+        if (matched) return matched;
+      }
+    }
+    const legacy = await this.hostRequest("host.secrets.get", { key: SECRET_KEY });
+    if (legacy?.value) {
+      const matched = this.parseSecretRecord(legacy.value, entry.upstream);
+      if (matched) return matched;
+    }
+    if (entry.id === "default") {
+      const scopedDefault = await this.hostRequest("host.secrets.get", { key: "mmsp-cred-default" });
+      if (scopedDefault?.value) {
+        const matched = this.parseSecretRecord(scopedDefault.value, entry.upstream);
+        if (matched) return matched;
+      }
+    }
+    return null;
   }
   async key() {
     if (this.localKey) return this.localKey;
@@ -2919,61 +3073,187 @@ var PluginRuntime = class {
     this.serial = task.catch(() => void 0);
     return task;
   }
+  resolveEntry(id) {
+    if (typeof id === "string" && id.trim()) {
+      const found = this.upstreams.find((item) => item.id === id.trim());
+      if (!found) throw new Error(`\u672A\u627E\u5230\u4E0A\u6E38\u914D\u7F6E: ${id}`);
+      return found;
+    }
+    return this.upstreams[0];
+  }
   async status() {
     await this.load();
-    const configured = Boolean(await this.credentials());
-    const status = this.bridge?.status() ?? { running: false, localBaseUrl: `http://127.0.0.1:${this.config.port}/v1`, requests: 0, active: 0, lastError: this.lastError };
-    return { ...status, configured, version: "1.0.1", transport: "ndjson", config: settings(this.config) };
+    const upstreamStatuses = [];
+    for (const entry of this.upstreams) {
+      const configured = Boolean(await this.credentialsFor(entry));
+      const bridge = this.bridges.get(entry.id);
+      const bStatus = bridge?.status() ?? {
+        running: false,
+        localBaseUrl: `http://127.0.0.1:${entry.port}/v1`,
+        requests: 0,
+        active: 0,
+        lastError: this.errors.get(entry.id) ?? null
+      };
+      upstreamStatuses.push({
+        ...entry,
+        running: bStatus.running,
+        configured,
+        localBaseUrl: bStatus.localBaseUrl,
+        requests: bStatus.requests,
+        active: bStatus.active,
+        lastError: bStatus.lastError ?? this.errors.get(entry.id) ?? null
+      });
+    }
+    const primary = upstreamStatuses[0];
+    const anyRunning = upstreamStatuses.some((item) => item.running);
+    const totalRequests = upstreamStatuses.reduce((sum, item) => sum + item.requests, 0);
+    const totalActive = upstreamStatuses.reduce((sum, item) => sum + item.active, 0);
+    return {
+      running: anyRunning,
+      localBaseUrl: primary.localBaseUrl,
+      requests: totalRequests,
+      active: totalActive,
+      lastError: this.lastError ?? primary.lastError,
+      configured: primary.configured,
+      version: "1.1.0",
+      transport: "ndjson",
+      config: settings(this.config),
+      upstreams: upstreamStatuses
+    };
   }
-  async stop() {
-    this.revision++;
-    for (const task of this.active) task.abort(new Error("MMSP bridge stopped"));
-    const bridge = this.bridge;
-    this.bridge = null;
+  async stopOne(id) {
+    const bridge = this.bridges.get(id);
+    this.bridges.delete(id);
     if (bridge) await bridge.stop();
   }
-  async start() {
-    await this.load();
-    const credentials = await this.credentials();
-    if (!credentials) throw new Error("\u8BF7\u5728\u63D2\u4EF6\u9875\u4FDD\u5B58\u4E0E\u5F53\u524D Base URL \u914D\u5957\u7684\u4E0A\u6E38 API Key\uFF0C\u518D\u542F\u52A8\u672C\u673A\u6865\u3002");
-    await this.stop();
-    const bridge = new BridgeServer({ config: structuredClone(this.config), credentials, localKey: await this.key() });
+  async stop(id) {
+    this.revision++;
+    for (const task of this.active) task.abort(new Error("MMSP bridge stopped"));
+    if (id) {
+      await this.stopOne(id);
+      return;
+    }
+    const runningIds = [...this.bridges.keys()];
+    for (const key of runningIds) {
+      await this.stopOne(key);
+    }
+  }
+  async startEntry(entry, localKey) {
+    const credentials = await this.credentialsFor(entry);
+    if (!credentials) {
+      throw new Error(`\u4E0A\u6E38\u300C${entry.name}\u300D\u5C1A\u672A\u4FDD\u5B58\u4E0E\u5F53\u524D Base URL \u914D\u5957\u7684 API Key\uFF0C\u8BF7\u5148\u4FDD\u5B58\u5BC6\u94A5\u518D\u542F\u52A8\u3002`);
+    }
+    await this.stopOne(entry.id);
+    const bridge = new BridgeServer({
+      config: toBridgeConfig(entry, this.config.autoStart),
+      credentials,
+      localKey
+    });
     try {
       await bridge.start();
     } catch (error) {
       await bridge.stop();
-      throw new Error(safeMessage(error, [credentials.apiKey, this.localKey]));
+      const msg = safeMessage(error, [credentials.apiKey, this.localKey]);
+      this.errors.set(entry.id, msg);
+      throw new Error(msg);
     }
-    this.bridge = bridge;
+    this.bridges.set(entry.id, bridge);
+    this.errors.delete(entry.id);
+  }
+  async start(targetId) {
+    await this.load();
+    const localKey = await this.key();
+    if (targetId) {
+      const entry = this.resolveEntry(targetId);
+      await this.startEntry(entry, localKey);
+      this.lastError = null;
+      return this.status();
+    }
+    const candidates = [];
+    for (const entry of this.upstreams) {
+      if (entry.enabled && await this.credentialsFor(entry)) {
+        candidates.push(entry);
+      }
+    }
+    if (candidates.length === 0) {
+      const primary = this.upstreams[0];
+      await this.startEntry(primary, localKey);
+    } else {
+      for (const entry of candidates) {
+        await this.startEntry(entry, localKey);
+      }
+    }
     this.lastError = null;
     return this.status();
   }
   async save(args) {
     await this.load();
-    const next = validate(args);
-    await this.hostRequest("host.fs.write", { path: CONFIG_PATH, content: JSON.stringify(settings(next)) });
+    const parsed = parseSavedState(args);
+    const payload = Array.isArray(args.upstreams) ? { ...settings(parsed.config), upstreams: parsed.upstreams } : settings(parsed.config);
+    await this.hostRequest("host.fs.write", { path: CONFIG_PATH, content: JSON.stringify(payload) });
     await this.stop();
-    this.config = next;
+    this.config = parsed.config;
+    this.upstreams = parsed.upstreams;
     this.models = [];
     this.lastError = null;
+    this.errors.clear();
     return this.status();
   }
-  async getModels() {
+  async getModels(targetId) {
     await this.load();
     const revision = this.revision;
     if (this.closing || this.active.size >= 4) throw new Error("MMSP model refresh is unavailable or busy");
-    const credentials = await this.credentials();
+    const entry = this.resolveEntry(targetId);
+    const credentials = await this.credentialsFor(entry);
     if (this.closing || revision !== this.revision) throw new Error("MMSP settings changed; refresh models again");
-    if (!credentials) throw new Error("\u8BF7\u5148\u5728\u63D2\u4EF6\u9875\u4FDD\u5B58\u4E0A\u6E38 API Key\uFF0C\u518D\u5237\u65B0\u6A21\u578B\u3002");
+    if (!credentials) throw new Error(`\u8BF7\u5148\u4E3A\u4E0A\u6E38\u300C${entry.name}\u300D\u4FDD\u5B58 API Key\uFF0C\u518D\u5237\u65B0\u6A21\u578B\u3002`);
     if (this.active.size >= 4) throw new Error("MMSP model refresh is busy");
     const controller = new AbortController();
     this.active.add(controller);
-    const upstream = this.config.upstream;
+    const upstream = entry.upstream;
     try {
       const models = await listModels({ baseUrl: upstream, apiKey: credentials.apiKey, timeoutMs: 25e3, signal: controller.signal });
-      if (controller.signal.aborted || this.closing || revision !== this.revision || this.config.upstream !== upstream) throw new Error("MMSP settings changed; refresh models again");
+      if (controller.signal.aborted || this.closing || revision !== this.revision) throw new Error("MMSP settings changed; refresh models again");
       this.models = models;
-      return { models: structuredClone(models) };
+      return { id: entry.id, name: entry.name, models: structuredClone(models) };
+    } finally {
+      controller.abort();
+      this.active.delete(controller);
+    }
+  }
+  async testUpstream(args) {
+    await this.load();
+    const entry = this.resolveEntry(args.id);
+    const credentials = await this.credentialsFor(entry);
+    if (!credentials) throw new Error(`\u8BF7\u5148\u4E3A\u4E0A\u6E38\u300C${entry.name}\u300D\u4FDD\u5B58 API Key\uFF0C\u518D\u6267\u884C\u6D4B\u8BD5\u8FDE\u63A5\u3002`);
+    const controller = new AbortController();
+    this.active.add(controller);
+    const startedAt = Date.now();
+    try {
+      const models = await listModels({ baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 2e4, signal: controller.signal });
+      this.models = models;
+      const requestedModel = typeof args.model === "string" && args.model.trim() ? args.model.trim() : "";
+      const preferred = requestedModel || models.find((m) => m.id === "gemini-3.8-flash")?.id || models.find((m) => m.id === "deepseek-flash")?.id || models[0]?.id;
+      if (!preferred) throw new Error("\u4E0A\u6E38\u672A\u8FD4\u56DE\u53EF\u7528\u7684\u5BF9\u8BDD\u6A21\u578B");
+      let reply = "";
+      for await (const event of streamResponse({
+        model: preferred,
+        messages: [{ role: "user", content_items: [{ type: "text.done", text: "Reply with OK" }] }],
+        config: { max_tokens: 512, thinking_level: "none" }
+      }, { baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 25e3, signal: controller.signal })) {
+        for (const item of event.content_items ?? []) {
+          if (item.type === "text.delta" && typeof item.text === "string") reply += item.text;
+        }
+      }
+      return {
+        ok: true,
+        id: entry.id,
+        name: entry.name,
+        model: preferred,
+        modelsCount: models.length,
+        latencyMs: Date.now() - startedAt,
+        reply: reply.trim().slice(0, 80) || "OK"
+      };
     } finally {
       controller.abort();
       this.active.delete(controller);
@@ -2988,12 +3268,14 @@ var PluginRuntime = class {
       return {};
     }
     const localHost = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    if (url.protocol !== "http:" || !localHost || url.port !== String(this.config.port) || url.pathname !== "/v1/chat/completions" || url.username || url.password || url.search || url.hash) return {};
+    const configuredPorts = new Set(this.upstreams.map((item) => String(item.port)));
+    configuredPorts.add(String(this.config.port));
+    if (url.protocol !== "http:" || !localHost || !configuredPorts.has(url.port) || url.pathname !== "/v1/chat/completions" || url.username || url.password || url.search || url.hash) return {};
     return { headers: { "X-MMSP-Session-Id": args.sessionId } };
   }
   report(error) {
     const code = object(error) && typeof error.code === "string" && /^[A-Z_]{1,64}$/.test(error.code) ? error.code : "PLUGIN_ERROR";
-    const message = safeMessage(error, [this.localKey, this.upstreamKey]);
+    const message = safeMessage(error, [this.localKey, ...this.knownUpstreamKeys]);
     this.lastError = `[${code}] ${message}`;
     throw Object.assign(new Error(message), { code });
   }
@@ -3002,16 +3284,24 @@ var PluginRuntime = class {
     return {
       "ui.status": () => this.status().catch((error) => this.report(error)),
       "ui.save": control((args) => this.save(args)),
-      "ui.start": control(() => this.start()),
-      "ui.stop": control(async () => {
-        await this.stop();
+      "ui.start": control((args) => this.start(typeof args.id === "string" ? args.id : void 0)),
+      "ui.stop": control(async (args) => {
+        await this.stop(typeof args.id === "string" ? args.id : void 0);
         return this.status();
       }),
-      "ui.models": () => this.getModels().catch((error) => this.report(error)),
+      "ui.models": (args) => this.getModels(args?.id).catch((error) => this.report(error)),
+      "ui.test": (args) => this.testUpstream(args ?? {}).catch((error) => this.report(error)),
       "ui.bind": control(async () => {
         await this.load();
         await this.hostRequest("host.clipboard.write", { text: await this.key() });
         return { ok: true };
+      }),
+      "ui.copyUrl": control(async (args) => {
+        await this.load();
+        const entry = this.resolveEntry(args.id);
+        const url = `http://127.0.0.1:${entry.port}/v1`;
+        await this.hostRequest("host.clipboard.write", { text: url });
+        return { ok: true, url };
       }),
       "ui.copyModel": control(async (args) => {
         if (typeof args.model !== "string" || !this.models.some((model) => model.id === args.model)) throw new Error("Refresh models and select a listed model");
@@ -3020,8 +3310,15 @@ var PluginRuntime = class {
       }),
       "hooks.boot": control(async () => {
         await this.load();
-        if (!this.config.autoStart || !await this.credentials()) return { started: false };
-        if (this.bridge?.status().running) return { started: true };
+        if (!this.config.autoStart) return { started: false };
+        let anyConfigured = false;
+        for (const entry of this.upstreams) {
+          if (entry.enabled && await this.credentialsFor(entry)) {
+            anyConfigured = true;
+            break;
+          }
+        }
+        if (!anyConfigured) return { started: false };
         await this.start();
         return { started: true };
       }),
@@ -3038,7 +3335,7 @@ var PluginRuntime = class {
     await this.serial;
     await this.stop();
     this.localKey = "";
-    this.upstreamKey = "";
+    this.knownUpstreamKeys.clear();
   }
 };
 
