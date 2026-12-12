@@ -10,6 +10,7 @@ import type {
 } from './types';
 import { fidelityContextKey } from './fidelity';
 import type { FidelityStore } from './fidelity';
+import { nonChatModelKind } from './mmsp-client';
 
 export interface BuiltRequest {
   model: string;
@@ -285,6 +286,10 @@ export function buildRequest(
   if (!isRecord(request)) fail('request body must be an object');
   const model = typeof request.model === 'string' ? request.model.trim() : '';
   if (!model) fail('model is required');
+  const nonChatKind = nonChatModelKind(model);
+  if (nonChatKind) {
+    fail(`模型 "${model}" 是 ${nonChatKind} 专用模型，不支持 Chat Completions 对话；请切换为 gemini-3.8-flash、gemini-4-argon 或 deepseek-v4-pro 等对话模型`);
+  }
   if (!Array.isArray(request.messages) || request.messages.length === 0) fail('messages must be a non-empty array');
   if (request.max_tokens !== undefined && request.max_completion_tokens !== undefined &&
       request.max_tokens !== request.max_completion_tokens) fail('max_tokens and max_completion_tokens conflict');
@@ -432,7 +437,10 @@ export function buildRequest(
   const maxTokens = request.max_completion_tokens ?? request.max_tokens;
   if (maxTokens !== undefined) {
     if (typeof maxTokens !== 'number' || !Number.isSafeInteger(maxTokens) || maxTokens < 1) fail('max_tokens must be a positive integer');
-    set('max_tokens', settings.maxTokensCap > 0 ? Math.min(maxTokens, settings.maxTokensCap) : maxTokens);
+    // MMSP counts thinking tokens toward max_tokens, and Gemini upstreams fail with 502 on
+    // max_tokens=1 connectivity probes; lift tiny probe limits so the model can finish a reply.
+    const lifted = maxTokens < 512 ? 512 : maxTokens;
+    set('max_tokens', settings.maxTokensCap > 0 ? Math.min(lifted, settings.maxTokensCap) : lifted);
   } else if (settings.maxTokensCap > 0) {
     set('max_tokens', settings.maxTokensCap);
   }
@@ -452,6 +460,8 @@ export function buildRequest(
   if (level !== undefined) {
     set('thinking_level', level);
     if (level !== 'none') set('thinking_summary', true);
+  } else if (maxTokens !== undefined && maxTokens <= 64) {
+    set('thinking_level', 'none');
   }
   if (sessionId) set('session_id', sessionId);
 

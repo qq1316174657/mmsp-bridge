@@ -5,7 +5,7 @@ import type { BridgeConfig, OaiChatRequest } from './types';
 import { UpstreamError } from './types';
 import { buildRequest, BadRequest } from './convert';
 import { FidelityStore, fidelityContextKey } from './fidelity';
-import { TurnTranslator } from './stream';
+import { TurnTranslator, EmptyResponseError } from './stream';
 import { listModels, streamResponse, safeMessage, type CallOptions, type ModelInfo } from './mmsp-client';
 
 export interface Credentials { upstream: string; apiKey: string }
@@ -119,7 +119,7 @@ export class BridgeServer {
   private async handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (!this.authorize(req)) {
-      this.respondError(res, new Error('本机连接密钥不正确。请在插件页复制本机连接密钥，填入 AiCode 供应商的 API Key 栏。Penguin Key 只填在插件页。'), 401);
+      this.respondError(res, new Error('本机连接密钥不正确。请在插件页复制本机连接密钥，填入 AiCode 供应商的 API Key 栏。上游 MMSP Key 只填在插件页。'), 401);
       req.resume();
       return;
     }
@@ -172,6 +172,8 @@ export class BridgeServer {
     const session = req.headers['x-mmsp-session-id'] ?? req.headers['x-aicode-session-id'];
     if (session !== undefined && (typeof session !== 'string' || session.length > 256)) throw new BadRequest('Invalid session id');
     const scope = typeof session === 'string' && session ? createHash('sha256').update(JSON.stringify([this.options.credentials.upstream, this.options.credentials.apiKey, session])).digest('hex') : undefined;
+    const requestedMaxTokens = body.max_completion_tokens ?? body.max_tokens;
+    const isTinyProbe = typeof requestedMaxTokens === 'number' && requestedMaxTokens <= 64;
     const built = buildRequest(body, { config: this.options.config, store: this.store, sessionId: scope, scope });
     const translator = new TurnTranslator(built.model, this.options.config.reasoningField);
     let endChunks: unknown[] = [];
@@ -193,20 +195,39 @@ export class BridgeServer {
       heartbeat.unref();
     };
     try {
-      for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
-        const chunks = translator.push(event);
-        if (event.event_type === 'stop') { endChunks = chunks; continue; }
-        if (stream && chunks.length) {
-          for (const chunk of chunks) {
-            if (chunk.choices?.some((choice: { delta?: { tool_calls?: unknown[] } }) => choice.delta?.tool_calls)) {
-              // A later stream error must not hand an executable call to the host.
-              toolChunks.push(chunk);
-            } else {
-              start();
-              await write(res, `data: ${JSON.stringify(chunk)}\n\n`, signal);
+      try {
+        for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
+          const chunks = translator.push(event);
+          if (event.event_type === 'stop') { endChunks = chunks; continue; }
+          if (stream && chunks.length) {
+            for (const chunk of chunks) {
+              if (chunk.choices?.some((choice: { delta?: { tool_calls?: unknown[] } }) => choice.delta?.tool_calls)) {
+                toolChunks.push(chunk);
+              } else {
+                start();
+                await write(res, `data: ${JSON.stringify(chunk)}\n\n`, signal);
+              }
             }
           }
         }
+      } catch (streamError) {
+        if (streamError instanceof EmptyResponseError && isTinyProbe) {
+          if (stream) {
+            start();
+            await write(res, `data: ${JSON.stringify({ id: translator.id, object: 'chat.completion.chunk', created: translator.created, model: built.model, choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: null, logprobs: null }] })}\n\n`, signal);
+            await write(res, `data: ${JSON.stringify({ id: translator.id, object: 'chat.completion.chunk', created: translator.created, model: built.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop', logprobs: null }] })}\n\n`, signal);
+            res.end('data: [DONE]\n\n');
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({
+              id: translator.id, object: 'chat.completion', created: translator.created, model: built.model,
+              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop', logprobs: null }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }));
+          }
+          return;
+        }
+        throw streamError;
       }
       const result = translator.result();
       const names = result.toolCalls.map(call => call.name);

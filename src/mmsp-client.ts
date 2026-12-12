@@ -21,6 +21,17 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function nonChatModelKind(model: string): string | null {
+  const id = model.trim().toLowerCase();
+  if (/(?:^|[-/_])asr(?:$|[-/_])|transcribe/i.test(id)) return 'speech recognition (ASR)';
+  if (/(?:^|[-/_])tts(?:$|[-/_])|speech/i.test(id)) return 'speech synthesis (TTS)';
+  if (/embedding/i.test(id)) return 'embedding';
+  if (/(?:^|[-/_])(?:search|fetch)(?:$|[-/_])/i.test(id)) return 'web search/fetch tool';
+  if (/nano-banana|(?:^|[-/_])image(?:$|[-/_])|seedream/i.test(id)) return 'image generation';
+  if (/gemini-omni-1\.2-flash|(?:^|[-/_])video(?:$|[-/_])/i.test(id)) return 'video generation';
+  return null;
+}
+
 export function normalizeBaseUrl(raw: string): string {
   let url: URL;
   try { url = new URL(raw.trim()); } catch { throw new Error('Invalid MMSP Base URL'); }
@@ -200,13 +211,15 @@ export async function listModels(options: CallOptions): Promise<ModelInfo[]> {
     if (response.status !== 200) throw upstreamError(parsed, response.status, options.apiKey);
     if (!record(parsed) || !Array.isArray(parsed.data) || parsed.data.length > 2000) throw new Error('Invalid MMSP model list');
     const ids = new Set<string>();
-    return parsed.data.map((row: unknown) => {
+    const all = parsed.data.map((row: unknown) => {
       if (!record(row) || typeof row.id !== 'string' || !row.id || row.id.length > 200 || ids.has(row.id)) throw new Error('Invalid MMSP model entry');
       ids.add(row.id);
       const model: ModelInfo = { id: row.id, object: 'model', created: typeof row.created === 'number' && Number.isSafeInteger(row.created) ? row.created : 0, owned_by: typeof row.owned_by === 'string' ? row.owned_by : 'mmsp' };
       if (typeof row.context_window === 'number' && Number.isSafeInteger(row.context_window) && row.context_window > 0) model.context_window = row.context_window;
       return model;
     });
+    const chatOnly = all.filter(model => nonChatModelKind(model.id) === null);
+    return chatOnly.length > 0 ? chatOnly : all;
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;

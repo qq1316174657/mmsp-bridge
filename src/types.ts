@@ -121,6 +121,34 @@ export class UpstreamError extends Error {
   }
 }
 
+/** One upstream MMSP endpoint profile in multi-upstream mode. */
+export interface UpstreamProfile {
+  /** Stable profile id (e.g. "default", "up-2"). */
+  id: string;
+  /** Human-readable label shown in the settings UI. */
+  name: string;
+  /** The MMSP server base URL (e.g. https://go.penguin.ooo/api/v1). */
+  upstream: string;
+  /** Local port for this upstream's OpenAI-compatible facade. */
+  port: number;
+  /** Whether this upstream listener is enabled when the bridge starts. */
+  enabled: boolean;
+  /** Map reasoning_effort to MMSP thinking_level, or leave thinking to the model. */
+  thinking: 'auto' | 'off';
+  /** The field a thinking fragment is streamed in. */
+  reasoningField: 'reasoning_content' | 'reasoning' | 'both';
+  /** Replay the thinking items and signatures this bridge recorded for earlier turns. */
+  replayThinking: boolean;
+  /** Send temperature, or drop it for models that reject it. */
+  temperature: 'pass' | 'drop';
+  /** A cap for max_tokens; 0 leaves the request's own value alone. */
+  maxTokensCap: number;
+  /** Socket inactivity / total timeout in milliseconds for an upstream request. */
+  timeoutMs: number;
+  /** How long a model listing is reused, in milliseconds. */
+  modelsCacheMs: number;
+}
+
 /** The plugin's own settings, kept in data://config.json; the key lives in host secrets. */
 export interface BridgeConfig {
   /** The MMSP server base URL, ending in /v1. */
@@ -165,3 +193,4 @@ export const DEFAULT_CONFIG: BridgeConfig = {
 };
 
 export const SECRET_KEY = 'mmsp-credentials';
+export const MULTI_SECRET_KEY = 'mmsp-upstreams-credentials';
