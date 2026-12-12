@@ -25,4 +25,3 @@ SOFTWARE.
 
 Protocol reference (no MMSP SDK code bundled):
 https://github.com/Prism-Shadow/model-message-stream-protocol
-https://mmsp.penguin.ooo/
