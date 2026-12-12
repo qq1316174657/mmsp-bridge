@@ -23,13 +23,14 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { min-width: 320px; margin: 0; background: var(--aicode-bg); }
     button, input, select { font: inherit; }
     button { color: inherit; }
-    .page { width: 100%; max-width: 900px; margin: 0 auto; padding: 24px var(--page-gutter) 40px; }
-    .masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 8px 0 22px; border-bottom: 1px solid var(--line); }
-    .eyebrow { margin: 0 0 8px; color: var(--aicode-primary); font-size: .72rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
-    h1 { margin: 0; font-size: clamp(1.55rem, 5vw, 2.2rem); font-weight: 720; letter-spacing: -.035em; line-height: 1.14; }
+    .page { width: 100%; max-width: 900px; margin: 0 auto; padding: calc(16px + env(safe-area-inset-top, 0px)) var(--page-gutter) calc(40px + env(safe-area-inset-bottom, 0px)); }
+    .masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 4px 0 16px; border-bottom: 1px solid var(--line); }
+    .eyebrow { margin: 0 0 6px; color: var(--aicode-primary); font-size: .7rem; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(1.28rem, 4.2vw, 1.85rem); font-weight: 720; letter-spacing: -.03em; line-height: 1.22; }
     .intro { max-width: 570px; margin: 10px 0 0; color: var(--muted); font-size: .92rem; line-height: 1.6; }
     .status-pill { display: inline-flex; flex: none; align-items: center; gap: 9px; min-height: 36px; margin-top: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--aicode-surface); font-size: .82rem; font-weight: 650; }
     .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--aicode-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-warning) 16%, transparent); }
@@ -68,8 +69,8 @@
     .button-primary { border-color: color-mix(in srgb, var(--aicode-primary) 65%, var(--line)); background: color-mix(in srgb, var(--aicode-primary) 14%, var(--aicode-surface)); color: var(--aicode-primary); }
     .button-primary:hover:not(:disabled) { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 21%, var(--aicode-surface)); }
     .button-label { white-space: nowrap; }
-    .spinner { display: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
-    [aria-busy="true"] .spinner { display: inline-block; }
+    .spinner { display: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
+    [aria-busy="true"] .spinner { display: inline-block; animation: spin .7s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .notice { min-height: 1.35em; margin: 12px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
     .notice[data-kind="error"] { color: var(--aicode-error); }
@@ -97,8 +98,36 @@
     .endpoint-note { margin: 12px 0 0; color: var(--muted); font-size: .73rem; line-height: 1.55; }
     .footer-note { margin: 0; padding: 0 2px; color: var(--muted); font-size: .72rem; line-height: 1.55; }
     .upstreams-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-    .upstream-tab { min-height: 34px; padding: 0 11px; border-radius: 999px; font-size: .76rem; }
-    .upstream-tab[data-active="true"] { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 16%, var(--aicode-surface)); color: var(--aicode-primary); }
+    .upstream-tab { min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: .77rem; }
+    .upstream-tab[data-active="true"] { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 16%, var(--aicode-surface)); color: var(--aicode-primary); font-weight: 720; }
+    .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .55; }
+    .upstream-tab[data-state="configured"] .tab-dot { background: var(--aicode-warning); opacity: 1; }
+    .upstream-tab[data-state="running"] .tab-dot { background: var(--aicode-success); opacity: 1; }
+    .quick-bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+    .quick-step { display: flex; align-items: center; gap: 8px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--aicode-surface); transition: border-color .16s ease, background .16s ease; min-width: 0; }
+    .quick-step[data-done="true"] { border-color: color-mix(in srgb, var(--aicode-success) 45%, var(--line)); background: color-mix(in srgb, var(--aicode-success) 8%, var(--aicode-surface)); }
+    .quick-num { display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--soft-primary); color: var(--aicode-primary); font-size: .7rem; font-weight: 760; }
+    .quick-step[data-done="true"] .quick-num { background: color-mix(in srgb, var(--aicode-success) 20%, var(--aicode-surface)); color: var(--aicode-success); }
+    .quick-text { display: grid; min-width: 0; gap: 2px; }
+    .quick-text strong { font-size: .78rem; font-weight: 680; line-height: 1.3; word-break: keep-all; }
+    .quick-text span { color: var(--muted); font-size: .68rem; line-height: 1.35; }
+    .input-group { display: flex; align-items: stretch; gap: 8px; }
+    .input-group .control { flex: 1 1 auto; }
+    .icon-toggle { flex: none; min-height: 44px; padding: 0 12px; font-size: .76rem; }
+    .key-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--aicode-on-surface) 8%, transparent); color: var(--muted); font-size: .68rem; font-weight: 640; vertical-align: middle; }
+    .key-badge[data-ready="true"] { background: color-mix(in srgb, var(--aicode-success) 15%, transparent); color: var(--aicode-success); }
+    .advanced-box { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 13px; background: color-mix(in srgb, var(--aicode-bg) 42%, var(--aicode-surface)); overflow: hidden; }
+    .advanced-summary { display: flex; align-items: center; justify-content: space-between; padding: 11px 14px; cursor: pointer; user-select: none; font-size: .8rem; font-weight: 660; color: var(--aicode-on-surface); list-style: none; }
+    .advanced-summary::-webkit-details-marker { display: none; }
+    .advanced-summary span { color: var(--muted); font-size: .72rem; font-weight: 500; }
+    .advanced-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 4px 14px 14px; border-top: 1px solid var(--line); }
+    .copy-card { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid color-mix(in srgb, var(--aicode-primary) 26%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--aicode-primary) 5%, var(--aicode-surface)); }
+    .copy-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+    .copy-meta { display: grid; min-width: 0; gap: 3px; }
+    .copy-meta .endpoint-label { margin-top: 0; }
+    .copy-meta .endpoint { margin-top: 0; padding: 6px 9px; }
+    .search-row { display: flex; align-items: center; gap: 9px; margin-top: 12px; }
+    .search-row .control { min-height: 38px; padding: 7px 11px; font-size: .79rem; }
 
     @media (max-width: 700px) {
       .layout { grid-template-columns: minmax(0, 1fr); }
@@ -106,17 +135,24 @@
       .setup-panel { grid-row: span 2; }
     }
     @media (max-width: 480px) {
-      .page { padding-top: 17px; }
-      .masthead { flex-direction: column; gap: 13px; }
+      .page { padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
+      .masthead { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0 14px; }
+      .masthead .intro { display: none; }
       .status-pill { margin-top: 0; }
+      .quick-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 12px; }
+      .quick-step { justify-content: center; padding: 9px 6px; gap: 6px; }
+      .quick-text strong { font-size: .76rem; text-align: center; }
+      .quick-text span { display: none; }
       .layout { gap: 13px; padding-top: 13px; }
       .main-column, .side-column { gap: 13px; }
       .side-column { grid-template-columns: minmax(0, 1fr); }
       .setup-panel { grid-row: auto; }
-      .panel { padding: 16px; border-radius: 15px; }
-      .fields { grid-template-columns: minmax(0, 1fr); gap: 13px; }
-      .field-wide { grid-column: auto; }
-      .form-actions .button { flex: 1 1 100%; }
+      .panel { padding: 15px; border-radius: 15px; }
+      .fields { grid-template-columns: 1.35fr .85fr; gap: 12px 10px; }
+      .advanced-body { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .field-wide { grid-column: 1 / -1; }
+      .form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .form-actions #saveAndStartButton { grid-column: 1 / -1; }
       .action-row .button { flex: 1 1 auto; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -138,13 +174,37 @@
       </div>
     </header>
 
+    <section class="quick-bar" aria-label="三步快速接入向导">
+      <div class="quick-step" id="step1Card" data-done="false">
+        <span class="quick-num">1</span>
+        <div class="quick-text">
+          <strong>配上游</strong>
+          <span id="step1Desc">填 URL 与密钥</span>
+        </div>
+      </div>
+      <div class="quick-step" id="step2Card" data-done="false">
+        <span class="quick-num">2</span>
+        <div class="quick-text">
+          <strong>启动桥</strong>
+          <span id="step2Desc">保存并启动本机桥</span>
+        </div>
+      </div>
+      <div class="quick-step" id="step3Card" data-done="false">
+        <span class="quick-num">3</span>
+        <div class="quick-text">
+          <strong>填供应商</strong>
+          <span id="step3Desc">复制 URL 与密钥</span>
+        </div>
+      </div>
+    </section>
+
     <div class="layout">
       <div class="main-column">
         <section class="panel" aria-labelledby="configHeading">
           <div class="panel-heading">
             <div>
-              <h2 id="configHeading">多上游端点与参数</h2>
-              <p>可添加多个 MMSP 上游 URL（各自分配独立本机端口）；密钥保存在插件加密密钥库中。</p>
+              <h2 id="configHeading">上游站点配置</h2>
+              <p>支持添加多个 MMSP 上游站点（各自分配独立本机端口），点击标签即可切换编辑。</p>
             </div>
             <span class="section-index" aria-hidden="true">01</span>
           </div>
@@ -155,56 +215,67 @@
           </div>
           <form id="configForm" novalidate>
             <div class="fields">
-              <div class="field field-wide">
-                <label class="field-label" for="nameInput">上游备注名称</label>
-                <input class="control" id="nameInput" name="name" type="text" maxlength="60" value="默认上游" placeholder="例如：Penguin 主站 / 备用 MMSP 站">
+              <div class="field">
+                <label class="field-label" for="nameInput">站点备注名称</label>
+                <input class="control" id="nameInput" name="name" type="text" maxlength="60" value="默认上游" placeholder="例如：主力 MMSP 站 / 备用站">
+              </div>
+              <div class="field">
+                <label class="field-label" for="portInput">本机监听端口</label>
+                <input class="control" id="portInput" name="port" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="8791">
               </div>
               <div class="field field-wide">
                 <label class="field-label" for="upstreamInput">MMSP 上游 Base URL</label>
-                <input class="control" id="upstreamInput" name="upstream" type="url" inputmode="url" autocomplete="url" spellcheck="false" value="https://go.penguin.ooo/api/v1" aria-describedby="upstreamHint">
-                <p class="field-hint" id="upstreamHint">远端地址必须使用 HTTPS；保留服务路径，不要附加查询参数、片段或接口路由。</p>
+                <input class="control" id="upstreamInput" name="upstream" type="url" inputmode="url" autocomplete="url" spellcheck="false" value="https://mmsp.example.com/api/v1" placeholder="https://mmsp.example.com/api/v1" aria-describedby="upstreamHint">
+                <p class="field-hint" id="upstreamHint">填写以 <code>/api/v1</code> 或 <code>/v1</code> 结尾的 MMSP 服务根地址（远端需 HTTPS），不要带 <code>/stream</code> 后缀。</p>
               </div>
               <div class="field field-wide">
-                <label class="field-label" for="apiKeyInput">上游 Penguin API Key</label>
-                <input class="control" id="apiKeyInput" name="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入新密钥；留空则保留已保存密钥" aria-describedby="apiKeyHint">
-                <p class="field-hint" id="apiKeyHint">该密钥用于访问 Penguin MMSP。与下方复制到 AiCode 供应商的“本机连接密钥”不同。保存后输入框清空且不会回显。</p>
+                <label class="field-label" for="apiKeyInput">上游 MMSP API Key <span id="keyStatusBadge" class="key-badge" data-ready="false">待配置</span></label>
+                <div class="input-group">
+                  <input class="control" id="apiKeyInput" name="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入新密钥；留空保存则保留已有密钥" aria-describedby="apiKeyHint">
+                  <button class="button icon-toggle" id="toggleKeyButton" type="button" aria-label="显示或隐藏输入的密钥">显示</button>
+                </div>
+                <p class="field-hint" id="apiKeyHint">用于请求该 MMSP 上游服务端。保存后输入框会自动清空并加密存储，不会明文回显。</p>
               </div>
-              <div class="field">
-                <label class="field-label" for="portInput">本机端口</label>
-                <input class="control" id="portInput" name="port" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="8791">
-              </div>
-              <div class="field">
-                <label class="field-label" for="timeoutInput">上游超时（毫秒）</label>
-                <input class="control" id="timeoutInput" name="timeoutMs" type="number" inputmode="numeric" min="10000" max="600000" step="1000" value="180000">
-              </div>
-              <div class="field">
-                <label class="field-label" for="maxTokensInput">最大输出 Token</label>
-                <input class="control" id="maxTokensInput" name="maxTokensCap" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="8192">
-                <p class="field-hint">设为 0 表示不设置上限。</p>
-              </div>
-              <div class="field">
-                <label class="field-label" for="temperatureInput">Temperature 处理</label>
-                <select class="control" id="temperatureInput" name="temperature">
-                  <option value="drop" selected>丢弃（兼容性优先）</option>
-                  <option value="pass">透传到上游</option>
-                </select>
-              </div>
-              <div class="field field-wide">
-                <label class="check-row" for="autoStartInput">
-                  <input id="autoStartInput" name="autoStart" type="checkbox" checked>
-                  <span class="check-copy"><strong>插件启用时自动启动</strong><span>只控制启用/启动行为；关闭此页面不会停止运行中的桥。</span></span>
-                </label>
-              </div>
+              <details class="advanced-box">
+                <summary class="advanced-summary">
+                  <strong>高级参数与启动设置</strong>
+                  <span>默认已调优，一般无需修改 ▾</span>
+                </summary>
+                <div class="advanced-body">
+                  <div class="field">
+                    <label class="field-label" for="timeoutInput">上游超时（毫秒）</label>
+                    <input class="control" id="timeoutInput" name="timeoutMs" type="number" inputmode="numeric" min="10000" max="600000" step="1000" value="180000">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="maxTokensInput">最大输出 Token 上限</label>
+                    <input class="control" id="maxTokensInput" name="maxTokensCap" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="8192">
+                    <p class="field-hint">设为 0 表示不限制。</p>
+                  </div>
+                  <div class="field field-wide">
+                    <label class="field-label" for="temperatureInput">Temperature 参数策略</label>
+                    <select class="control" id="temperatureInput" name="temperature">
+                      <option value="drop" selected>自动丢弃（推荐，兼容思考模型）</option>
+                      <option value="pass">原样透传到上游</option>
+                    </select>
+                  </div>
+                  <div class="field field-wide">
+                    <label class="check-row" for="autoStartInput">
+                      <input id="autoStartInput" name="autoStart" type="checkbox" checked>
+                      <span class="check-copy"><strong>随 App / 插件启用自动启动本机桥</strong><span>关闭配置页不会中断正在运行的桥接服务。</span></span>
+                    </label>
+                  </div>
+                </div>
+              </details>
             </div>
             <div class="form-actions">
-              <button class="button button-primary" id="saveButton" type="submit" data-action="save">
-                <span class="button-label">保存配置</span><span class="spinner" aria-hidden="true"></span>
+              <button class="button button-primary" id="saveAndStartButton" type="button" data-action="save-start" aria-busy="false">
+                <span class="button-label">保存并启动桥</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+              <button class="button" id="saveButton" type="submit" data-action="save">
+                <span class="button-label">仅保存配置</span><span class="spinner" aria-hidden="true"></span>
               </button>
               <button class="button" id="testButton" type="button" data-action="test" aria-busy="false">
                 <span class="button-label">测试当前上游</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-              <button class="button" id="copyUrlButton" type="button" data-action="copy-url" aria-busy="false">
-                <span class="button-label">复制当前本机 URL</span><span class="spinner" aria-hidden="true"></span>
               </button>
             </div>
             <p id="notice" class="notice" role="status" aria-live="polite"></p>
@@ -214,15 +285,18 @@
         <section class="panel" aria-labelledby="modelsHeading">
           <div class="panel-heading">
             <div>
-              <h2 id="modelsHeading">上游模型目录</h2>
-              <p>从本机桥刷新；复制模型 ID 后可在 AI 供应商中手动添加。</p>
+              <h2 id="modelsHeading">可用对话模型目录</h2>
+              <p>已自动过滤非对话模型（ASR/TTS/Embedding/生图）；可在供应商中直接「拉取模型」或在此复制 ID。</p>
             </div>
             <span class="section-index" aria-hidden="true">02</span>
           </div>
-          <button class="button" id="modelsButton" type="button" data-action="models" aria-busy="false">
-            <span class="button-label">刷新模型</span><span class="spinner" aria-hidden="true"></span>
-          </button>
-          <p id="modelsState" class="empty-state" aria-live="polite">尚未加载模型目录。</p>
+          <div class="search-row">
+            <button class="button" id="modelsButton" type="button" data-action="models" aria-busy="false">
+              <span class="button-label">刷新模型</span><span class="spinner" aria-hidden="true"></span>
+            </button>
+            <input class="control" id="modelSearchInput" type="search" placeholder="搜索过滤模型 ID…" aria-label="搜索过滤模型">
+          </div>
+          <p id="modelsState" class="empty-state" aria-live="polite">尚未加载模型目录（点击「测试当前上游」或「刷新模型」即可加载）。</p>
           <ul id="modelList" class="model-list" aria-label="可用模型"></ul>
         </section>
       </div>
@@ -231,7 +305,7 @@
         <section class="panel" aria-labelledby="runtimeHeading">
           <div class="panel-heading">
             <div>
-              <h2 id="runtimeHeading">本机运行时</h2>
+              <h2 id="runtimeHeading">本机接入面板</h2>
               <p id="configuredLabel" aria-live="polite">正在读取配置状态</p>
             </div>
             <span class="section-index" aria-hidden="true">03</span>
@@ -248,32 +322,50 @@
             </button>
           </div>
           <div class="metrics">
-            <div class="metric"><span class="metric-label">累计请求</span><strong id="requestsValue" class="metric-value">—</strong></div>
-            <div class="metric"><span class="metric-label">进行中</span><strong id="activeValue" class="metric-value">—</strong></div>
+            <div class="metric"><span class="metric-label">累计转发请求</span><strong id="requestsValue" class="metric-value">—</strong></div>
+            <div class="metric"><span class="metric-label">当前并发中</span><strong id="activeValue" class="metric-value">—</strong></div>
           </div>
-          <span class="endpoint-label">本机 OpenAI Base URL</span>
-          <code id="localBaseUrl" class="endpoint">启动后显示</code>
+          <div class="copy-card" aria-label="供应商填写信息">
+            <div class="copy-row">
+              <div class="copy-meta">
+                <span class="endpoint-label">① 供应商 Base URL（当前选中上游）</span>
+                <code id="localBaseUrl" class="endpoint">http://127.0.0.1:8791/v1</code>
+              </div>
+              <button class="button" id="copyUrlButton" type="button" data-action="copy-url" aria-busy="false">
+                <span class="button-label">复制 URL</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="copy-row">
+              <div class="copy-meta">
+                <span class="endpoint-label">② 供应商 API Key（所有本地端口通用）</span>
+                <span style="font-size:.75rem;color:var(--muted)">本机桥专用鉴权密钥</span>
+              </div>
+              <button class="button button-primary" id="bindButton" type="button" data-action="bind" aria-busy="false">
+                <span class="button-label">复制本机连接密钥</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
           <p id="runtimeError" class="runtime-error" role="status" aria-live="polite" hidden>运行时报告了一条错误，请检查配置与上游连接。</p>
         </section>
 
         <section class="panel setup-panel" aria-labelledby="setupHeading">
           <div class="panel-heading">
             <div>
-              <h2 id="setupHeading">接入步骤</h2>
-              <p>本插件不会自动登记 AI 供应商。</p>
+              <h2 id="setupHeading">在 AiCode 中添加供应商</h2>
+              <p>只需照抄上方 ① 和 ② 两项即可。</p>
             </div>
             <span class="section-index" aria-hidden="true">04</span>
           </div>
           <ol class="step-list">
-            <li><span><strong>导入并启用</strong> MMSP 插件。</span></li>
-            <li><span>保存上游 Base URL 和 API Key。</span></li>
-            <li>启动本机桥，确认上方显示正在运行。</li>
-            <li><button class="button" id="bindButton" type="button" data-action="bind" aria-busy="false"><span class="button-label">复制本机连接密钥</span><span class="spinner" aria-hidden="true"></span></button></li>
-            <li><span>在 AI 供应商中<strong>手动添加 OpenAI</strong>，API Key 粘贴刚复制的<strong>本机连接密钥</strong>，Base URL 填上方本机地址，关闭 Responses 接口，再拉取模型。不要把上游地址直接填进此供应商。</span></li>
+            <li><span>在本页填入 MMSP 上游地址与密钥，点 <strong>「保存并启动桥」</strong>。</span></li>
+            <li><span>点上方 <strong>「复制 URL」</strong> 与 <strong>「复制本机连接密钥」</strong>。</span></li>
+            <li><span>前往「设置 → AI 供应商 → + 自定义供应商」，格式选 <strong>OpenAI</strong>。</span></li>
+            <li><span>粘贴 <strong>Base URL</strong> 与 <strong>API Key</strong>，确保关闭 <code>Responses API</code> 开关。</span></li>
+            <li><span>切换到供应商的「模型」标签页，点击 <strong>「拉取模型」</strong> 即可使用。</span></li>
           </ol>
-          <p class="endpoint-note">模型列表按需刷新。选中模型后复制 ID，并在供应商模型配置中手动添加。签名缓存仅保留于本次插件进程内存；重启或停用后若上游报告签名错误，请新建会话。</p>
+          <p class="endpoint-note">多个 MMSP 上游各自对应不同本地端口（如 <code>8791</code>、<code>8792</code>），在「AI 供应商」中分别新建对应的 OpenAI 供应商即可同时使用。</p>
         </section>
-        <p class="footer-note">需要 Node.js 22 或更新版本。仅支持 Chat Completions、视觉输入与工具调用。上游请求使用 <code>POST /stream</code>；本机桥运行状态独立于此页面。</p>
+        <p class="footer-note">运行环境需 Node.js 22+。支持流式/非流式对话、图片视觉输入、工具调用与思维签名回放。</p>
       </aside>
     </div>
   </main>
@@ -284,7 +376,7 @@
       'use strict';
 
       const DEFAULTS = Object.freeze({
-        upstream: 'https://go.penguin.ooo/api/v1',
+        upstream: 'https://mmsp.example.com/api/v1',
         port: 8791,
         autoStart: true,
         timeoutMs: 180000,
@@ -318,6 +410,8 @@
         temperature: DEFAULTS.temperature
       }];
       let activeIndex = 0;
+      let latestStatus = null;
+      let loadedModels = [];
 
       function displayError(error) {
         let message = error && typeof error.message === 'string' ? error.message : '操作失败，请重试。';
@@ -416,6 +510,24 @@
         };
       }
 
+      function updateEntryBadges() {
+        const upstreamsStatus = latestStatus && Array.isArray(latestStatus.upstreams) ? latestStatus.upstreams : null;
+        const activeEntryStatus = upstreamsStatus ? upstreamsStatus[activeIndex] || upstreamsStatus[0] : null;
+        const isConfigured = activeEntryStatus ? activeEntryStatus.configured === true : Boolean(latestStatus && latestStatus.configured === true);
+        const isRunning = activeEntryStatus ? activeEntryStatus.running === true : Boolean(latestStatus && latestStatus.running === true);
+        const keyBadge = byId('keyStatusBadge');
+        if (keyBadge) {
+          keyBadge.dataset.ready = String(isConfigured);
+          keyBadge.textContent = isConfigured ? '已加密保存' : '待配置';
+        }
+        const s1 = byId('step1Card');
+        const s2 = byId('step2Card');
+        const s3 = byId('step3Card');
+        if (s1) s1.dataset.done = String(isConfigured);
+        if (s2) s2.dataset.done = String(isRunning);
+        if (s3) s3.dataset.done = String(isConfigured && isRunning);
+      }
+
       function loadEntryIntoForm(entry) {
         if (!entry) return;
         if (fields.name) fields.name.value = typeof entry.name === 'string' && entry.name ? entry.name : '默认上游';
@@ -426,6 +538,7 @@
         fields.temperature.value = entry.temperature === 'pass' ? 'pass' : DEFAULTS.temperature;
         fields.apiKey.value = '';
         byId('localBaseUrl').textContent = `http://127.0.0.1:${fields.port.value}/v1`;
+        updateEntryBadges();
       }
 
       function renderUpstreamTabs() {
@@ -433,12 +546,23 @@
         const removeBtn = byId('removeUpstreamButton');
         if (!bar) return;
         bar.replaceChildren();
+        const statusMap = new Map();
+        if (latestStatus && Array.isArray(latestStatus.upstreams)) {
+          latestStatus.upstreams.forEach(u => { if (u && u.id) statusMap.set(u.id, u); });
+        }
         upstreamsList.forEach((item, idx) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'button upstream-tab';
           btn.dataset.active = String(idx === activeIndex);
-          btn.textContent = `#${idx + 1} ${item.name || item.id} (:${item.port})`;
+          const st = statusMap.get(item.id);
+          btn.dataset.state = st && st.running ? 'running' : (st && st.configured ? 'configured' : 'idle');
+          const dot = document.createElement('span');
+          dot.className = 'tab-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          const text = document.createElement('span');
+          text.textContent = `#${idx + 1} ${item.name || item.id} · :${item.port}`;
+          btn.append(dot, text);
           btn.addEventListener('click', () => {
             if (busyAction || idx === activeIndex) return;
             try { collectSettings(); } catch { /* keep switching even if draft is incomplete */ }
@@ -490,6 +614,7 @@
 
       function applyStatus(status, initialize = false) {
         if (!status || typeof status !== 'object') throw new TypeError('invalid-status');
+        latestStatus = status;
         if (initialize) initializeForm(status.config, status.upstreams);
         const running = status.running === true;
         byId('runningPill').dataset.running = String(running);
@@ -505,6 +630,7 @@
         byId('localBaseUrl').textContent = baseUrlText;
         byId('runtimeError').hidden = !status.lastError;
         byId('runtimeError').textContent = status.lastError ? displayError({ message: status.lastError }) : '';
+        updateEntryBadges();
         renderUpstreamTabs();
       }
 
@@ -551,8 +677,8 @@
         });
       }
 
-      async function saveSettings() {
-        await withBusy('save', async () => {
+      async function saveSettings(startAfter = false) {
+        await withBusy(startAfter ? 'save-start' : 'save', async () => {
           let settings;
           try {
             settings = collectSettings();
@@ -573,11 +699,16 @@
             await bridgeRequest(() => window.aicode.secrets.set(secretKey, JSON.stringify({ upstream: currentUpstream, apiKey })));
             fields.apiKey.value = '';
           }
-          const status = await invoke('ui.save', settings);
+          const status = startAfter ? await invoke('ui.saveAndStart', settings) : await invoke('ui.save', settings);
           applyStatus(status);
           fields.upstream.value = normalizeBaseUrl(fields.upstream.value);
           renderUpstreamTabs();
-          setNotice('配置已保存。本机桥已停止；需要使用时请重新启动。', 'success');
+          setNotice(
+            startAfter
+              ? '配置已保存并启动本机桥，现在可直接复制右侧 URL 与连接密钥。'
+              : '配置已保存。本机桥已停止；需要使用时请重新启动。',
+            'success'
+          );
         });
       }
 
@@ -589,12 +720,22 @@
         });
       }
 
-      function renderModels(models) {
+      function renderModels(models, filterQuery) {
         const list = byId('modelList');
         list.replaceChildren();
         if (!Array.isArray(models)) throw new TypeError('invalid-model-list');
-        byId('modelsState').textContent = models.length ? `已加载 ${models.length} 个模型。` : '上游没有返回可用模型。';
-        models.forEach((model) => {
+        if (filterQuery === undefined) loadedModels = models;
+        const searchInput = byId('modelSearchInput');
+        const keyword = typeof filterQuery === 'string'
+          ? filterQuery.trim().toLowerCase()
+          : (searchInput && typeof searchInput.value === 'string' ? searchInput.value.trim().toLowerCase() : '');
+        const filtered = keyword
+          ? models.filter(m => m && typeof m.id === 'string' && m.id.toLowerCase().includes(keyword))
+          : models;
+        byId('modelsState').textContent = models.length
+          ? (keyword ? `已匹配 ${filtered.length} / ${models.length} 个对话模型。` : `已加载 ${models.length} 个对话模型。`)
+          : '上游没有返回可用模型。';
+        filtered.forEach((model) => {
           if (!model || typeof model.id !== 'string' || !model.id.trim()) return;
           const item = document.createElement('li');
           item.className = 'model-item';
@@ -648,6 +789,7 @@
           const args = current && current.id ? { id: current.id } : {};
           const res = await invoke('ui.test', args);
           if (!res || res.ok !== true) throw new Error('测试连接未通过');
+          if (Array.isArray(res.models)) renderModels(res.models);
           setNotice(`测试连接成功（模型：${res.model}，耗时 ${res.latencyMs}ms，可用对话模型 ${res.modelsCount} 个）。`, 'success');
         });
       }
@@ -725,7 +867,8 @@
       }
 
       function handleAction(action) {
-        if (action === 'save') return saveSettings();
+        if (action === 'save') return saveSettings(false);
+        if (action === 'save-start') return saveSettings(true);
         if (action === 'start' || action === 'stop') return changeRuntime(action);
         if (action === 'refresh') return refreshStatus();
         if (action === 'models') return loadModels();
@@ -737,9 +880,24 @@
         return undefined;
       }
 
+      const toggleKeyBtn = byId('toggleKeyButton');
+      if (toggleKeyBtn) {
+        toggleKeyBtn.addEventListener('click', () => {
+          const isPwd = fields.apiKey.type === 'password';
+          fields.apiKey.type = isPwd ? 'text' : 'password';
+          toggleKeyBtn.textContent = isPwd ? '隐藏' : '显示';
+        });
+      }
+      const searchBox = byId('modelSearchInput');
+      if (searchBox) {
+        searchBox.addEventListener('input', () => {
+          if (loadedModels.length > 0) renderModels(loadedModels, searchBox.value);
+        });
+      }
+
       byId('configForm').addEventListener('submit', (event) => {
         event.preventDefault();
-        void saveSettings();
+        void saveSettings(false);
       });
       actionButtons.forEach((button) => {
         if (button.dataset.action !== 'save') {
