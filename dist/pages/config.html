@@ -96,6 +96,9 @@
     .empty-state { margin: 13px 0 0; color: var(--muted); font-size: .77rem; line-height: 1.5; }
     .endpoint-note { margin: 12px 0 0; color: var(--muted); font-size: .73rem; line-height: 1.55; }
     .footer-note { margin: 0; padding: 0 2px; color: var(--muted); font-size: .72rem; line-height: 1.55; }
+    .upstreams-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    .upstream-tab { min-height: 34px; padding: 0 11px; border-radius: 999px; font-size: .76rem; }
+    .upstream-tab[data-active="true"] { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 16%, var(--aicode-surface)); color: var(--aicode-primary); }
 
     @media (max-width: 700px) {
       .layout { grid-template-columns: minmax(0, 1fr); }
@@ -127,7 +130,7 @@
       <div>
         <p class="eyebrow">LOCAL GATEWAY / MMSP</p>
         <h1>本机桥配置</h1>
-        <p class="intro">MMSP 协议桥 1.0.1 · 把本机 OpenAI Chat Completions 请求转发到 MMSP。配置、运行状态与模型目录都在这里管理。</p>
+        <p class="intro">MMSP 协议桥 1.1.0（通用多上游版）· 支持同时配置多个 MMSP 上游 URL 与独立本地端口，内置一键测试连接。</p>
       </div>
       <div id="runningPill" class="status-pill" data-running="false" role="status" aria-live="polite">
         <span class="status-dot" aria-hidden="true"></span>
@@ -140,13 +143,22 @@
         <section class="panel" aria-labelledby="configHeading">
           <div class="panel-heading">
             <div>
-              <h2 id="configHeading">上游与本机参数</h2>
-              <p>密钥只保存在插件加密密钥库中；留空保存不会替换现有密钥。</p>
+              <h2 id="configHeading">多上游端点与参数</h2>
+              <p>可添加多个 MMSP 上游 URL（各自分配独立本机端口）；密钥保存在插件加密密钥库中。</p>
             </div>
             <span class="section-index" aria-hidden="true">01</span>
           </div>
+          <div class="upstreams-bar" aria-label="上游端点列表">
+            <div id="upstreamTabs" style="display:flex;flex-wrap:wrap;gap:8px;flex:1 1 auto"></div>
+            <button class="button upstream-tab" id="addUpstreamButton" type="button" data-action="add-upstream">+ 新增上游 URL</button>
+            <button class="button upstream-tab" id="removeUpstreamButton" type="button" data-action="remove-upstream" hidden>删除当前上游</button>
+          </div>
           <form id="configForm" novalidate>
             <div class="fields">
+              <div class="field field-wide">
+                <label class="field-label" for="nameInput">上游备注名称</label>
+                <input class="control" id="nameInput" name="name" type="text" maxlength="60" value="默认上游" placeholder="例如：Penguin 主站 / 备用 MMSP 站">
+              </div>
               <div class="field field-wide">
                 <label class="field-label" for="upstreamInput">MMSP 上游 Base URL</label>
                 <input class="control" id="upstreamInput" name="upstream" type="url" inputmode="url" autocomplete="url" spellcheck="false" value="https://go.penguin.ooo/api/v1" aria-describedby="upstreamHint">
@@ -187,6 +199,12 @@
             <div class="form-actions">
               <button class="button button-primary" id="saveButton" type="submit" data-action="save">
                 <span class="button-label">保存配置</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+              <button class="button" id="testButton" type="button" data-action="test" aria-busy="false">
+                <span class="button-label">测试当前上游</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+              <button class="button" id="copyUrlButton" type="button" data-action="copy-url" aria-busy="false">
+                <span class="button-label">复制当前本机 URL</span><span class="spinner" aria-hidden="true"></span>
               </button>
             </div>
             <p id="notice" class="notice" role="status" aria-live="polite"></p>
@@ -276,6 +294,7 @@
       const SECRET_SLOT = 'mmsp-credentials';
       const byId = (id) => document.getElementById(id);
       const fields = {
+        name: byId('nameInput'),
         upstream: byId('upstreamInput'),
         apiKey: byId('apiKeyInput'),
         port: byId('portInput'),
@@ -288,6 +307,17 @@
       let busyAction = '';
       let formInitialized = false;
       let sensitiveValue = '';
+      let upstreamsList = [{
+        id: 'default',
+        name: '默认上游',
+        upstream: DEFAULTS.upstream,
+        port: DEFAULTS.port,
+        enabled: true,
+        timeoutMs: DEFAULTS.timeoutMs,
+        maxTokensCap: DEFAULTS.maxTokensCap,
+        temperature: DEFAULTS.temperature
+      }];
+      let activeIndex = 0;
 
       function displayError(error) {
         let message = error && typeof error.message === 'string' ? error.message : '操作失败，请重试。';
@@ -349,19 +379,108 @@
         const maxTokensCap = integerValue(fields.maxTokensCap, 0, 1000000);
         const temperature = fields.temperature.value;
         if (temperature !== 'drop' && temperature !== 'pass') throw new TypeError('invalid-temperature');
-        return { upstream, port, autoStart: fields.autoStart.checked, timeoutMs, maxTokensCap, temperature };
+        const name = fields.name && typeof fields.name.value === 'string' && fields.name.value.trim() ? fields.name.value.trim().slice(0, 60) : '默认上游';
+        const current = upstreamsList[activeIndex] || upstreamsList[0];
+        const updated = {
+          id: current ? current.id : 'default',
+          name,
+          upstream,
+          port,
+          enabled: true,
+          timeoutMs,
+          maxTokensCap,
+          temperature
+        };
+        upstreamsList[activeIndex] = updated;
+        if (upstreamsList.length === 1 && updated.id === 'default' && updated.name === '默认上游') {
+          return { upstream, port, autoStart: fields.autoStart.checked, timeoutMs, maxTokensCap, temperature };
+        }
+        const primary = upstreamsList[0];
+        return {
+          upstream: primary.upstream,
+          port: primary.port,
+          autoStart: fields.autoStart.checked,
+          timeoutMs: primary.timeoutMs,
+          maxTokensCap: primary.maxTokensCap,
+          temperature: primary.temperature,
+          upstreams: upstreamsList.map(item => ({
+            id: item.id,
+            name: item.name,
+            upstream: normalizeBaseUrl(item.upstream),
+            port: Number(item.port),
+            enabled: item.enabled !== false,
+            timeoutMs: Number(item.timeoutMs),
+            maxTokensCap: Number(item.maxTokensCap),
+            temperature: item.temperature === 'pass' ? 'pass' : 'drop'
+          }))
+        };
       }
 
-      function initializeForm(config) {
+      function loadEntryIntoForm(entry) {
+        if (!entry) return;
+        if (fields.name) fields.name.value = typeof entry.name === 'string' && entry.name ? entry.name : '默认上游';
+        fields.upstream.value = typeof entry.upstream === 'string' && entry.upstream ? entry.upstream : DEFAULTS.upstream;
+        fields.port.value = String(Number.isInteger(entry.port) ? entry.port : DEFAULTS.port);
+        fields.timeoutMs.value = String(Number.isInteger(entry.timeoutMs) ? entry.timeoutMs : DEFAULTS.timeoutMs);
+        fields.maxTokensCap.value = String(Number.isInteger(entry.maxTokensCap) && entry.maxTokensCap >= 0 ? entry.maxTokensCap : DEFAULTS.maxTokensCap);
+        fields.temperature.value = entry.temperature === 'pass' ? 'pass' : DEFAULTS.temperature;
+        fields.apiKey.value = '';
+        byId('localBaseUrl').textContent = `http://127.0.0.1:${fields.port.value}/v1`;
+      }
+
+      function renderUpstreamTabs() {
+        const bar = byId('upstreamTabs');
+        const removeBtn = byId('removeUpstreamButton');
+        if (!bar) return;
+        bar.replaceChildren();
+        upstreamsList.forEach((item, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'button upstream-tab';
+          btn.dataset.active = String(idx === activeIndex);
+          btn.textContent = `#${idx + 1} ${item.name || item.id} (:${item.port})`;
+          btn.addEventListener('click', () => {
+            if (busyAction || idx === activeIndex) return;
+            try { collectSettings(); } catch { /* keep switching even if draft is incomplete */ }
+            activeIndex = idx;
+            loadEntryIntoForm(upstreamsList[activeIndex]);
+            renderUpstreamTabs();
+          });
+          bar.append(btn);
+        });
+        if (removeBtn) removeBtn.hidden = upstreamsList.length <= 1;
+      }
+
+      function initializeForm(config, upstreams) {
         if (formInitialized) return;
         const value = config && typeof config === 'object' ? config : {};
-        fields.upstream.value = typeof value.upstream === 'string' && value.upstream ? value.upstream : DEFAULTS.upstream;
-        fields.port.value = String(Number.isInteger(value.port) ? value.port : DEFAULTS.port);
         fields.autoStart.checked = typeof value.autoStart === 'boolean' ? value.autoStart : DEFAULTS.autoStart;
-        fields.timeoutMs.value = String(Number.isInteger(value.timeoutMs) ? value.timeoutMs : DEFAULTS.timeoutMs);
-        fields.maxTokensCap.value = String(Number.isInteger(value.maxTokensCap) && value.maxTokensCap >= 0 ? value.maxTokensCap : DEFAULTS.maxTokensCap);
-        fields.temperature.value = value.temperature === 'pass' ? 'pass' : DEFAULTS.temperature;
-        fields.apiKey.value = '';
+        if (Array.isArray(upstreams) && upstreams.length > 0) {
+          upstreamsList = upstreams.map((u, idx) => ({
+            id: typeof u.id === 'string' && u.id ? u.id : (idx === 0 ? 'default' : `up-${idx + 1}`),
+            name: typeof u.name === 'string' && u.name ? u.name : `上游 ${idx + 1}`,
+            upstream: typeof u.upstream === 'string' && u.upstream ? u.upstream : DEFAULTS.upstream,
+            port: Number.isInteger(u.port) ? u.port : DEFAULTS.port + idx,
+            enabled: u.enabled !== false,
+            timeoutMs: Number.isInteger(u.timeoutMs) ? u.timeoutMs : DEFAULTS.timeoutMs,
+            maxTokensCap: Number.isInteger(u.maxTokensCap) && u.maxTokensCap >= 0 ? u.maxTokensCap : DEFAULTS.maxTokensCap,
+            temperature: u.temperature === 'pass' ? 'pass' : DEFAULTS.temperature
+          }));
+        } else {
+          upstreamsList = [{
+            id: 'default',
+            name: '默认上游',
+            upstream: typeof value.upstream === 'string' && value.upstream ? value.upstream : DEFAULTS.upstream,
+            port: Number.isInteger(value.port) ? value.port : DEFAULTS.port,
+            enabled: true,
+            timeoutMs: Number.isInteger(value.timeoutMs) ? value.timeoutMs : DEFAULTS.timeoutMs,
+            maxTokensCap: Number.isInteger(value.maxTokensCap) && value.maxTokensCap >= 0 ? value.maxTokensCap : DEFAULTS.maxTokensCap,
+            temperature: value.temperature === 'pass' ? 'pass' : DEFAULTS.temperature
+          }];
+        }
+        activeIndex = 0;
+        loadEntryIntoForm(upstreamsList[0]);
+        renderUpstreamTabs();
         formInitialized = true;
       }
 
@@ -371,16 +490,22 @@
 
       function applyStatus(status, initialize = false) {
         if (!status || typeof status !== 'object') throw new TypeError('invalid-status');
-        if (initialize) initializeForm(status.config);
+        if (initialize) initializeForm(status.config, status.upstreams);
         const running = status.running === true;
         byId('runningPill').dataset.running = String(running);
         byId('runningLabel').textContent = running ? '正在运行' : '已停止';
-        byId('configuredLabel').textContent = status.configured === true ? '上游已配置' : '尚未完成上游配置';
+        const activeEntryStatus = Array.isArray(status.upstreams) ? status.upstreams[activeIndex] || status.upstreams[0] : null;
+        const isConfigured = activeEntryStatus ? activeEntryStatus.configured === true : status.configured === true;
+        byId('configuredLabel').textContent = isConfigured ? '当前上游已配置密钥' : '尚未完成当前上游密钥配置';
         byId('requestsValue').textContent = displayCount(status.requests);
         byId('activeValue').textContent = displayCount(status.active);
-        byId('localBaseUrl').textContent = typeof status.localBaseUrl === 'string' && status.localBaseUrl ? status.localBaseUrl : '启动后显示';
+        const baseUrlText = activeEntryStatus && activeEntryStatus.localBaseUrl
+          ? activeEntryStatus.localBaseUrl
+          : (typeof status.localBaseUrl === 'string' && status.localBaseUrl ? status.localBaseUrl : '启动后显示');
+        byId('localBaseUrl').textContent = baseUrlText;
         byId('runtimeError').hidden = !status.lastError;
         byId('runtimeError').textContent = status.lastError ? displayError({ message: status.lastError }) : '';
+        renderUpstreamTabs();
       }
 
       function setNotice(message, kind = '') {
@@ -442,12 +567,16 @@
           }
           if (apiKey) {
             sensitiveValue = apiKey;
-            await bridgeRequest(() => window.aicode.secrets.set(SECRET_SLOT, JSON.stringify({ upstream: settings.upstream, apiKey })));
+            const current = upstreamsList[activeIndex] || upstreamsList[0];
+            const currentUpstream = normalizeBaseUrl(fields.upstream.value);
+            const secretKey = current && current.id && current.id !== 'default' ? `mmsp-cred-${current.id}` : SECRET_SLOT;
+            await bridgeRequest(() => window.aicode.secrets.set(secretKey, JSON.stringify({ upstream: currentUpstream, apiKey })));
             fields.apiKey.value = '';
           }
           const status = await invoke('ui.save', settings);
           applyStatus(status);
-          fields.upstream.value = settings.upstream;
+          fields.upstream.value = normalizeBaseUrl(fields.upstream.value);
+          renderUpstreamTabs();
           setNotice('配置已保存。本机桥已停止；需要使用时请重新启动。', 'success');
         });
       }
@@ -503,12 +632,70 @@
       async function loadModels() {
         await withBusy('models', async () => {
           byId('modelsState').textContent = '正在读取上游模型目录…';
-          const result = await invoke('ui.models');
+          const current = upstreamsList[activeIndex] || upstreamsList[0];
+          const args = upstreamsList.length > 1 && current ? { id: current.id } : {};
+          const result = await invoke('ui.models', args);
           renderModels(result && result.models);
           setNotice('模型目录已更新。', 'success');
         }).catch(() => {
           byId('modelsState').textContent = '模型目录读取失败，请检查本机桥与上游连接。';
         });
+      }
+
+      async function testCurrentUpstream() {
+        await withBusy('test', async () => {
+          const current = upstreamsList[activeIndex] || upstreamsList[0];
+          const args = current && current.id ? { id: current.id } : {};
+          const res = await invoke('ui.test', args);
+          if (!res || res.ok !== true) throw new Error('测试连接未通过');
+          setNotice(`测试连接成功（模型：${res.model}，耗时 ${res.latencyMs}ms，可用对话模型 ${res.modelsCount} 个）。`, 'success');
+        });
+      }
+
+      async function copyCurrentUrl() {
+        await withBusy('copy-url', async () => {
+          const current = upstreamsList[activeIndex] || upstreamsList[0];
+          const res = await invoke('ui.copyUrl', current && current.id ? { id: current.id } : {});
+          if (!res || res.ok !== true) throw new Error('复制本机 URL 失败');
+          setNotice(`已复制本机地址：${res.url}`, 'success');
+        });
+      }
+
+      function addUpstream() {
+        if (busyAction) return;
+        try { collectSettings(); } catch { /* allow adding even before fixing current draft */ }
+        if (upstreamsList.length >= 32) {
+          setNotice('最多支持添加 32 个上游端点。', 'error');
+          return;
+        }
+        const usedPorts = new Set(upstreamsList.map(u => Number(u.port)));
+        let nextPort = DEFAULTS.port + upstreamsList.length;
+        while (usedPorts.has(nextPort) && nextPort < 65535) nextPort += 1;
+        const nextIdx = upstreamsList.length + 1;
+        const entry = {
+          id: `up-${Date.now().toString(36)}-${nextIdx}`,
+          name: `MMSP 上游 ${nextIdx}`,
+          upstream: DEFAULTS.upstream,
+          port: nextPort,
+          enabled: true,
+          timeoutMs: DEFAULTS.timeoutMs,
+          maxTokensCap: DEFAULTS.maxTokensCap,
+          temperature: DEFAULTS.temperature
+        };
+        upstreamsList.push(entry);
+        activeIndex = upstreamsList.length - 1;
+        loadEntryIntoForm(entry);
+        renderUpstreamTabs();
+        setNotice(`已新增「${entry.name}」（本机端口 ${entry.port}），请填写上游 URL 与 API Key 后点击保存配置。`, 'success');
+      }
+
+      function removeCurrentUpstream() {
+        if (busyAction || upstreamsList.length <= 1) return;
+        const removed = upstreamsList.splice(activeIndex, 1)[0];
+        if (activeIndex >= upstreamsList.length) activeIndex = upstreamsList.length - 1;
+        loadEntryIntoForm(upstreamsList[activeIndex]);
+        renderUpstreamTabs();
+        setNotice(`已移除「${removed.name}」，请点击保存配置使其生效。`, 'success');
       }
 
       async function bindLocalKey() {
@@ -543,6 +730,10 @@
         if (action === 'refresh') return refreshStatus();
         if (action === 'models') return loadModels();
         if (action === 'bind') return bindLocalKey();
+        if (action === 'test') return testCurrentUpstream();
+        if (action === 'copy-url') return copyCurrentUrl();
+        if (action === 'add-upstream') return addUpstream();
+        if (action === 'remove-upstream') return removeCurrentUpstream();
         return undefined;
       }
 
