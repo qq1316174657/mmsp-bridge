@@ -1549,7 +1549,7 @@ var UpstreamError = class extends Error {
   }
 };
 var DEFAULT_CONFIG = {
-  upstream: "https://go.penguin.ooo/api/v1",
+  upstream: "https://mmsp.example.com/api/v1",
   port: 8791,
   host: "127.0.0.1",
   autoStart: true,
@@ -3252,7 +3252,8 @@ var PluginRuntime = class {
         model: preferred,
         modelsCount: models.length,
         latencyMs: Date.now() - startedAt,
-        reply: reply.trim().slice(0, 80) || "OK"
+        reply: reply.trim().slice(0, 80) || "OK",
+        models: structuredClone(models)
       };
     } finally {
       controller.abort();
@@ -3284,6 +3285,10 @@ var PluginRuntime = class {
     return {
       "ui.status": () => this.status().catch((error) => this.report(error)),
       "ui.save": control((args) => this.save(args)),
+      "ui.saveAndStart": control(async (args) => {
+        await this.save(args);
+        return this.start(typeof args.activeId === "string" ? args.activeId : void 0);
+      }),
       "ui.start": control((args) => this.start(typeof args.id === "string" ? args.id : void 0)),
       "ui.stop": control(async (args) => {
         await this.stop(typeof args.id === "string" ? args.id : void 0);
