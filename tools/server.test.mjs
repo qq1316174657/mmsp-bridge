@@ -229,6 +229,54 @@ test('upstream key is not accepted as the local bridge credential',async t=>{
   assert.match((await response.json()).error.message,/本机连接密钥/);
   assert.equal(f.seen.length,0);
 });
+test('connectivity test probe max_tokens=1 lifts upstream limit and survives thinking-only response without 502',async t=>{
+  const f=await fixture(t,(_req,res,body)=>{
+    assert.equal(body.config.max_tokens,512);
+    assert.equal(body.config.thinking_level,'none');
+    send(res,[delta({type:'thinking.delta',thinking:'thinking'}),delta({type:'thinking.done',thinking:'thinking'}),stop]);
+  });
+  const res=await post(f.url,{...request,max_tokens:1});
+  assert.equal(res.status,200);
+  const data=await res.json();
+  assert.equal(data.choices[0].message.content,'OK');
+});
+test('multi-upstream configuration starts independent listeners and supports ui.test',async t=>{
+  const up1=http.createServer((req,res)=>{
+    if(req.url==='/v1/models'){res.end(JSON.stringify({data:[{id:'gemini-3.8-flash'}]}));return;}
+    send(res,[delta({type:'text.delta',text:'from-1'}),delta({type:'text.done',text:'from-1'}),stop]);
+  });
+  const up2=http.createServer((req,res)=>{
+    if(req.url==='/v1/models'){res.end(JSON.stringify({data:[{id:'deepseek-flash'}]}));return;}
+    send(res,[delta({type:'text.delta',text:'from-2'}),delta({type:'text.done',text:'from-2'}),stop]);
+  });
+  up1.listen(0,'127.0.0.1');up2.listen(0,'127.0.0.1');
+  await Promise.all([once(up1,'listening'),once(up2,'listening')]);
+  const p1=await port(),p2=await port();
+  const f=hostFixture();const h=f.handlers;
+  t.after(async()=>{await f.runtime.shutdown();up1.closeAllConnections();up2.closeAllConnections();await Promise.all([new Promise(r=>up1.close(r)),new Promise(r=>up2.close(r))]);});
+  const u1=`http://127.0.0.1:${up1.address().port}/v1`,u2=`http://127.0.0.1:${up2.address().port}/v1`;
+  f.secrets.set('mmsp-credentials',JSON.stringify({upstream:u1,apiKey:'key-1'}));
+  f.secrets.set('mmsp-cred-up-2',JSON.stringify({upstream:u2,apiKey:'key-2'}));
+  await h['ui.save']({
+    upstream:u1,port:p1,autoStart:true,timeoutMs:180000,maxTokensCap:8192,temperature:'drop',
+    upstreams:[
+      {id:'default',name:'站1',upstream:u1,port:p1,enabled:true,timeoutMs:180000,maxTokensCap:8192,temperature:'drop'},
+      {id:'up-2',name:'站2',upstream:u2,port:p2,enabled:true,timeoutMs:180000,maxTokensCap:8192,temperature:'drop'}
+    ]
+  });
+  const st=await h['ui.start']({});
+  assert.equal(st.upstreams.length,2);
+  assert(st.upstreams.every(u=>u.running&&u.configured));
+  const localKey=f.secrets.get('bridge-api-key');
+  const r1=await(await fetch(`http://127.0.0.1:${p1}/v1/chat/completions`,{method:'POST',headers:{Authorization:`Bearer ${localKey}`,'Content-Type':'application/json'},body:JSON.stringify({model:'gemini-3.8-flash',messages:[user]})})).json();
+  const r2=await(await fetch(`http://127.0.0.1:${p2}/v1/chat/completions`,{method:'POST',headers:{Authorization:`Bearer ${localKey}`,'Content-Type':'application/json'},body:JSON.stringify({model:'deepseek-flash',messages:[user]})})).json();
+  assert.equal(r1.choices[0].message.content,'from-1');
+  assert.equal(r2.choices[0].message.content,'from-2');
+  const testRes=await h['ui.test']({id:'up-2'});
+  assert.equal(testRes.ok,true);
+  assert.equal(testRes.model,'deepseek-flash');
+  assert.deepEqual(f.runtime.session({method:'POST',url:`http://127.0.0.1:${p2}/v1/chat/completions`,sessionId:'s2'}),{headers:{'X-MMSP-Session-Id':'s2'}});
+});
 test('session hook only annotates configured local chat route',async()=>{
   const f=hostFixture();await f.handlers['ui.status']({});
   const args={method:'POST',url:'http://127.0.0.1:8791/v1/chat/completions',sessionId:'sid'};

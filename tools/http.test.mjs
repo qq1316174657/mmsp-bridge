@@ -75,6 +75,14 @@ test('total timeout applies after headers and closes silent upstream',async t=>{
   await assert.rejects(collect(streamResponse(body,{baseUrl:url,apiKey:'test-upstream',timeoutMs:80})),/timeout|timed/i);
   await Promise.race([done,new Promise((_,reject)=>{const id=setTimeout(()=>reject(new Error('connection leaked')),1000);id.unref();})]);
 });
+test('model listing filters out ASR/TTS/embedding/search/image/video non-chat models',async t=>{
+  const url=await server(t,(_req,res)=>res.end(JSON.stringify({data:[
+    {id:'deepseek-asr'},{id:'deepseek-fetch'},{id:'deepseek-flash'},{id:'deepseek-search'},{id:'deepseek-tts'},
+    {id:'gemini-3.8-flash'},{id:'gemini-3.8-flash-tts'},{id:'gemini-embedding-2'},{id:'gemini-nano-banana-3'},{id:'gemini-omni-1.2-flash'}
+  ]})));
+  const models=await listModels({baseUrl:url,apiKey:'test-upstream',timeoutMs:1000});
+  assert.deepEqual(models.map(m=>m.id),['deepseek-flash','gemini-3.8-flash']);
+});
 test('abort cancels stream and successful stop is accepted',async t=>{
   const abort=new AbortController();abort.abort();
   const url=await server(t,(_req,res)=>{res.writeHead(200,{'Content-Type':'text/event-stream'});res.end(`data: ${JSON.stringify(stop)}\n\ndata: [DONE]\n\n`);});
