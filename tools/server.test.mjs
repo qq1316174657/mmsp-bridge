@@ -283,7 +283,7 @@ test('session hook only annotates configured local chat route',async()=>{
   assert.deepEqual(f.runtime.session(args),{headers:{'X-MMSP-Session-Id':'sid'}});
   assert.deepEqual(f.runtime.session({...args,url:'http://localhost:8791/v1/chat/completions'}),{headers:{'X-MMSP-Session-Id':'sid'}});
   assert.deepEqual(f.runtime.session({...args,url:'http://localhost.evil:8791/v1/chat/completions'}),{});
-  assert.deepEqual(f.runtime.session({...args,url:'https://go.penguin.ooo/api/v1/stream'}),{});
+  assert.deepEqual(f.runtime.session({...args,url:'https://mmsp.example.com/api/v1/stream'}),{});
   assert.deepEqual(f.runtime.session({...args,url:'http://127.0.0.1:8792/v1/chat/completions'}),{});
   await f.runtime.shutdown();
 });

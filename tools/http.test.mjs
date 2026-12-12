@@ -19,7 +19,7 @@ const stop = {role:'assistant',event_type:'stop',content_items:[],usage_metadata
 async function collect(iter) { const out=[]; for await(const item of iter) out.push(item); return out; }
 test('reject embedded credentials, query, plaintext remote and inference routes', () => {
   for (const url of ['https://u:p@a.test/v1','https://a.test/v1?key=x','http://remote.test/v1','https://a.test/v1/stream','file:///etc/passwd']) assert.throws(()=>normalizeBaseUrl(url));
-  assert.equal(normalizeBaseUrl('https://go.penguin.ooo/api/v1/'),'https://go.penguin.ooo/api/v1');
+  assert.equal(normalizeBaseUrl('https://mmsp.example.com/api/v1/'),'https://mmsp.example.com/api/v1');
 });
 test('models auth and malformed listing do not silently succeed', async t => {
   const url = await server(t,(req,res)=>{ assert.equal(req.headers.authorization,'Bearer test-upstream'); res.end('{"oops":[]}'); });
