@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>MMSP 本机桥配置</title>
+  <link rel="stylesheet" href="/__aicode/theme.css">
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: "Aptos", "Segoe UI Variable", "Noto Sans CJK SC", sans-serif;
+      font-size: calc(15px * var(--aicode-font-scale, 1));
+      color: var(--aicode-on-surface);
+      background: var(--aicode-bg);
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+      --page-gutter: clamp(16px, 4vw, 30px);
+      --line: color-mix(in srgb, var(--aicode-on-surface) 14%, transparent);
+      --muted: color-mix(in srgb, var(--aicode-on-surface) 68%, transparent);
+      --soft-primary: color-mix(in srgb, var(--aicode-primary) 10%, var(--aicode-surface));
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { min-width: 320px; margin: 0; background: var(--aicode-bg); }
+    button, input, select { font: inherit; }
+    button { color: inherit; }
+    .page { width: 100%; max-width: 900px; margin: 0 auto; padding: 24px var(--page-gutter) 40px; }
+    .masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 8px 0 22px; border-bottom: 1px solid var(--line); }
+    .eyebrow { margin: 0 0 8px; color: var(--aicode-primary); font-size: .72rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(1.55rem, 5vw, 2.2rem); font-weight: 720; letter-spacing: -.035em; line-height: 1.14; }
+    .intro { max-width: 570px; margin: 10px 0 0; color: var(--muted); font-size: .92rem; line-height: 1.6; }
+    .status-pill { display: inline-flex; flex: none; align-items: center; gap: 9px; min-height: 36px; margin-top: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--aicode-surface); font-size: .82rem; font-weight: 650; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--aicode-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-warning) 16%, transparent); }
+    .status-pill[data-running="true"] .status-dot { background: var(--aicode-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-success) 16%, transparent); }
+    .status-pill[data-running="error"] .status-dot { background: var(--aicode-error); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-error) 16%, transparent); }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(250px, .85fr); align-items: start; gap: 18px; padding-top: 20px; }
+    .main-column, .side-column { display: grid; gap: 18px; min-width: 0; }
+    .panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--aicode-surface); box-shadow: 0 8px 28px color-mix(in srgb, var(--aicode-on-surface) 4%, transparent); }
+    .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
+    .panel-heading h2 { margin: 0; font-size: 1rem; font-weight: 720; letter-spacing: -.01em; }
+    .panel-heading p { margin: 5px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.5; }
+    .section-index { display: grid; flex: none; place-items: center; width: 29px; height: 29px; border: 1px solid color-mix(in srgb, var(--aicode-primary) 30%, var(--line)); border-radius: 9px; background: var(--soft-primary); color: var(--aicode-primary); font-size: .72rem; font-weight: 760; }
+    .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 14px; }
+    .field { display: grid; align-content: start; gap: 7px; min-width: 0; }
+    .field-wide { grid-column: 1 / -1; }
+    .field-label { color: var(--aicode-on-surface); font-size: .81rem; font-weight: 660; }
+    .field-hint { margin: -2px 0 0; color: var(--muted); font-size: .72rem; line-height: 1.45; }
+    .control { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; outline: none; background: color-mix(in srgb, var(--aicode-bg) 60%, var(--aicode-surface)); color: var(--aicode-on-surface); transition: border-color .16s ease, box-shadow .16s ease, opacity .16s ease; }
+    .control:hover:not(:disabled) { border-color: color-mix(in srgb, var(--aicode-primary) 42%, var(--line)); }
+    .control:focus-visible { border-color: var(--aicode-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-primary) 20%, transparent); }
+    .control:disabled { opacity: .58; }
+    input[type="number"] { appearance: textfield; }
+    input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; }
+    .check-row { display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--aicode-bg) 60%, var(--aicode-surface)); }
+    .check-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--aicode-primary); }
+    .check-row input:focus-visible { outline: 3px solid color-mix(in srgb, var(--aicode-primary) 32%, transparent); outline-offset: 2px; }
+    .check-copy { display: grid; gap: 2px; }
+    .check-copy strong { font-size: .81rem; font-weight: 650; }
+    .check-copy span { color: var(--muted); font-size: .71rem; line-height: 1.35; }
+    .form-actions, .action-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 17px; }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 14px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); color: var(--aicode-on-surface); font-size: .82rem; font-weight: 660; cursor: pointer; transition: transform .16s ease, border-color .16s ease, background .16s ease, opacity .16s ease; }
+    .button:hover:not(:disabled) { transform: translateY(-1px); border-color: color-mix(in srgb, var(--aicode-primary) 50%, var(--line)); }
+    .button:active:not(:disabled) { transform: translateY(0); }
+    .button:focus-visible { outline: 3px solid color-mix(in srgb, var(--aicode-primary) 34%, transparent); outline-offset: 2px; }
+    .button:disabled { opacity: .58; cursor: progress; }
+    .button-primary { border-color: color-mix(in srgb, var(--aicode-primary) 65%, var(--line)); background: color-mix(in srgb, var(--aicode-primary) 14%, var(--aicode-surface)); color: var(--aicode-primary); }
+    .button-primary:hover:not(:disabled) { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 21%, var(--aicode-surface)); }
+    .button-label { white-space: nowrap; }
+    .spinner { display: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+    [aria-busy="true"] .spinner { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .notice { min-height: 1.35em; margin: 12px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
+    .notice[data-kind="error"] { color: var(--aicode-error); }
+    .notice[data-kind="success"] { color: var(--aicode-success); }
+    .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 15px; }
+    .metric { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); }
+    .metric-label { display: block; color: var(--muted); font-size: .7rem; }
+    .metric-value { display: block; overflow: hidden; margin-top: 5px; font-size: 1.15rem; font-variant-numeric: tabular-nums; font-weight: 730; text-overflow: ellipsis; white-space: nowrap; }
+    .endpoint-label { display: block; margin-top: 15px; color: var(--muted); font-size: .72rem; }
+    .endpoint { display: block; overflow-wrap: anywhere; margin-top: 5px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); font-family: ui-monospace, "Cascadia Code", monospace; font-size: .76rem; line-height: 1.45; }
+    .runtime-error { margin: 12px 0 0; color: var(--aicode-error); font-size: .75rem; line-height: 1.45; }
+    .runtime-error[hidden] { display: none; }
+    .step-list { display: grid; gap: 13px; margin: 0; padding: 0; list-style: none; counter-reset: setup-step; }
+    .step-list li { display: grid; grid-template-columns: 27px minmax(0, 1fr); align-items: start; gap: 10px; color: var(--muted); font-size: .78rem; line-height: 1.5; counter-increment: setup-step; }
+    .step-list li::before { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid var(--line); border-radius: 8px; color: var(--aicode-primary); content: counter(setup-step, decimal-leading-zero); font-size: .64rem; font-weight: 760; }
+    .step-list strong { color: var(--aicode-on-surface); font-weight: 680; }
+    .step-list code, .endpoint-note code { padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--aicode-primary) 10%, var(--aicode-surface)); color: var(--aicode-on-surface); font-family: ui-monospace, "Cascadia Code", monospace; font-size: .92em; }
+    .model-list { display: grid; gap: 8px; margin: 13px 0 0; padding: 0; list-style: none; }
+    .model-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 11px; }
+    .model-copy { display: grid; min-width: 0; gap: 3px; }
+    .model-id { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Code", monospace; font-size: .76rem; font-weight: 650; }
+    .model-meta { color: var(--muted); font-size: .68rem; }
+    .model-copy-button { flex: none; min-height: 34px; padding: 0 10px; font-size: .72rem; }
+    .empty-state { margin: 13px 0 0; color: var(--muted); font-size: .77rem; line-height: 1.5; }
+    .endpoint-note { margin: 12px 0 0; color: var(--muted); font-size: .73rem; line-height: 1.55; }
+    .footer-note { margin: 0; padding: 0 2px; color: var(--muted); font-size: .72rem; line-height: 1.55; }
+
+    @media (max-width: 700px) {
+      .layout { grid-template-columns: minmax(0, 1fr); }
+      .side-column { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+      .setup-panel { grid-row: span 2; }
+    }
+    @media (max-width: 480px) {
+      .page { padding-top: 17px; }
+      .masthead { flex-direction: column; gap: 13px; }
+      .status-pill { margin-top: 0; }
+      .layout { gap: 13px; padding-top: 13px; }
+      .main-column, .side-column { gap: 13px; }
+      .side-column { grid-template-columns: minmax(0, 1fr); }
+      .setup-panel { grid-row: auto; }
+      .panel { padding: 16px; border-radius: 15px; }
+      .fields { grid-template-columns: minmax(0, 1fr); gap: 13px; }
+      .field-wide { grid-column: auto; }
+      .form-actions .button { flex: 1 1 100%; }
+      .action-row .button { flex: 1 1 auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">LOCAL GATEWAY / MMSP</p>
+        <h1>本机桥配置</h1>
+        <p class="intro">MMSP 协议桥 1.0.1 · 把本机 OpenAI Chat Completions 请求转发到 MMSP。配置、运行状态与模型目录都在这里管理。</p>
+      </div>
+      <div id="runningPill" class="status-pill" data-running="false" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="runningLabel">正在读取状态</span>
+      </div>
+    </header>
+
+    <div class="layout">
+      <div class="main-column">
+        <section class="panel" aria-labelledby="configHeading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="configHeading">上游与本机参数</h2>
+              <p>密钥只保存在插件加密密钥库中；留空保存不会替换现有密钥。</p>
+            </div>
+            <span class="section-index" aria-hidden="true">01</span>
+          </div>
+          <form id="configForm" novalidate>
+            <div class="fields">
+              <div class="field field-wide">
+                <label class="field-label" for="upstreamInput">MMSP 上游 Base URL</label>
+                <input class="control" id="upstreamInput" name="upstream" type="url" inputmode="url" autocomplete="url" spellcheck="false" value="https://go.penguin.ooo/api/v1" aria-describedby="upstreamHint">
+                <p class="field-hint" id="upstreamHint">远端地址必须使用 HTTPS；保留服务路径，不要附加查询参数、片段或接口路由。</p>
+              </div>
+              <div class="field field-wide">
+                <label class="field-label" for="apiKeyInput">上游 Penguin API Key</label>
+                <input class="control" id="apiKeyInput" name="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入新密钥；留空则保留已保存密钥" aria-describedby="apiKeyHint">
+                <p class="field-hint" id="apiKeyHint">该密钥用于访问 Penguin MMSP。与下方复制到 AiCode 供应商的“本机连接密钥”不同。保存后输入框清空且不会回显。</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="portInput">本机端口</label>
+                <input class="control" id="portInput" name="port" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="8791">
+              </div>
+              <div class="field">
+                <label class="field-label" for="timeoutInput">上游超时（毫秒）</label>
+                <input class="control" id="timeoutInput" name="timeoutMs" type="number" inputmode="numeric" min="10000" max="600000" step="1000" value="180000">
+              </div>
+              <div class="field">
+                <label class="field-label" for="maxTokensInput">最大输出 Token</label>
+                <input class="control" id="maxTokensInput" name="maxTokensCap" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="8192">
+                <p class="field-hint">设为 0 表示不设置上限。</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="temperatureInput">Temperature 处理</label>
+                <select class="control" id="temperatureInput" name="temperature">
+                  <option value="drop" selected>丢弃（兼容性优先）</option>
+                  <option value="pass">透传到上游</option>
+                </select>
+              </div>
+              <div class="field field-wide">
+                <label class="check-row" for="autoStartInput">
+                  <input id="autoStartInput" name="autoStart" type="checkbox" checked>
+                  <span class="check-copy"><strong>插件启用时自动启动</strong><span>只控制启用/启动行为；关闭此页面不会停止运行中的桥。</span></span>
+                </label>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button class="button button-primary" id="saveButton" type="submit" data-action="save">
+                <span class="button-label">保存配置</span><span class="spinner" aria-hidden="true"></span>
+              </button>
+            </div>
+            <p id="notice" class="notice" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="modelsHeading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="modelsHeading">上游模型目录</h2>
+              <p>从本机桥刷新；复制模型 ID 后可在 AI 供应商中手动添加。</p>
+            </div>
+            <span class="section-index" aria-hidden="true">02</span>
+          </div>
+          <button class="button" id="modelsButton" type="button" data-action="models" aria-busy="false">
+            <span class="button-label">刷新模型</span><span class="spinner" aria-hidden="true"></span>
+          </button>
+          <p id="modelsState" class="empty-state" aria-live="polite">尚未加载模型目录。</p>
+          <ul id="modelList" class="model-list" aria-label="可用模型"></ul>
+        </section>
+      </div>
+
+      <aside class="side-column" aria-label="运行状态与设置指引">
+        <section class="panel" aria-labelledby="runtimeHeading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="runtimeHeading">本机运行时</h2>
+              <p id="configuredLabel" aria-live="polite">正在读取配置状态</p>
+            </div>
+            <span class="section-index" aria-hidden="true">03</span>
+          </div>
+          <div class="action-row" style="margin-top:0">
+            <button class="button button-primary" id="startButton" type="button" data-action="start" aria-busy="false">
+              <span class="button-label">启动桥</span><span class="spinner" aria-hidden="true"></span>
+            </button>
+            <button class="button" id="stopButton" type="button" data-action="stop" aria-busy="false">
+              <span class="button-label">停止桥</span><span class="spinner" aria-hidden="true"></span>
+            </button>
+            <button class="button" id="refreshButton" type="button" data-action="refresh" aria-busy="false">
+              <span class="button-label">刷新状态</span><span class="spinner" aria-hidden="true"></span>
+            </button>
+          </div>
+          <div class="metrics">
+            <div class="metric"><span class="metric-label">累计请求</span><strong id="requestsValue" class="metric-value">—</strong></div>
+            <div class="metric"><span class="metric-label">进行中</span><strong id="activeValue" class="metric-value">—</strong></div>
+          </div>
+          <span class="endpoint-label">本机 OpenAI Base URL</span>
+          <code id="localBaseUrl" class="endpoint">启动后显示</code>
+          <p id="runtimeError" class="runtime-error" role="status" aria-live="polite" hidden>运行时报告了一条错误，请检查配置与上游连接。</p>
+        </section>
+
+        <section class="panel setup-panel" aria-labelledby="setupHeading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="setupHeading">接入步骤</h2>
+              <p>本插件不会自动登记 AI 供应商。</p>
+            </div>
+            <span class="section-index" aria-hidden="true">04</span>
+          </div>
+          <ol class="step-list">
+            <li><span><strong>导入并启用</strong> MMSP 插件。</span></li>
+            <li><span>保存上游 Base URL 和 API Key。</span></li>
+            <li>启动本机桥，确认上方显示正在运行。</li>
+            <li><button class="button" id="bindButton" type="button" data-action="bind" aria-busy="false"><span class="button-label">复制本机连接密钥</span><span class="spinner" aria-hidden="true"></span></button></li>
+            <li><span>在 AI 供应商中<strong>手动添加 OpenAI</strong>，API Key 粘贴刚复制的<strong>本机连接密钥</strong>，Base URL 填上方本机地址，关闭 Responses 接口，再拉取模型。不要把上游地址直接填进此供应商。</span></li>
+          </ol>
+          <p class="endpoint-note">模型列表按需刷新。选中模型后复制 ID，并在供应商模型配置中手动添加。签名缓存仅保留于本次插件进程内存；重启或停用后若上游报告签名错误，请新建会话。</p>
+        </section>
+        <p class="footer-note">需要 Node.js 22 或更新版本。仅支持 Chat Completions、视觉输入与工具调用。上游请求使用 <code>POST /stream</code>；本机桥运行状态独立于此页面。</p>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/__aicode/aicode.js"></script>
+  <script>
+    (() => {
+      'use strict';
+
+      const DEFAULTS = Object.freeze({
+        upstream: 'https://go.penguin.ooo/api/v1',
+        port: 8791,
+        autoStart: true,
+        timeoutMs: 180000,
+        maxTokensCap: 8192,
+        temperature: 'drop'
+      });
+      const SECRET_SLOT = 'mmsp-credentials';
+      const byId = (id) => document.getElementById(id);
+      const fields = {
+        upstream: byId('upstreamInput'),
+        apiKey: byId('apiKeyInput'),
+        port: byId('portInput'),
+        timeoutMs: byId('timeoutInput'),
+        maxTokensCap: byId('maxTokensInput'),
+        temperature: byId('temperatureInput'),
+        autoStart: byId('autoStartInput')
+      };
+      const actionButtons = Array.from(document.querySelectorAll('[data-action]'));
+      let busyAction = '';
+      let formInitialized = false;
+      let sensitiveValue = '';
+
+      function displayError(error) {
+        let message = error && typeof error.message === 'string' ? error.message : '操作失败，请重试。';
+        for (const key of [fields.apiKey.value.trim(), sensitiveValue]) {
+          if (key) message = message.split(key).join('[已隐藏]');
+        }
+        message = message.replace(/ep_[A-Za-z0-9_-]{16,}/g, '[已隐藏]');
+        message = Array.from(message).map(char => char.charCodeAt(0) < 32 ? ' ' : char).join('').slice(0, 500);
+        const code = error && typeof error.code === 'string' && /^[A-Z_]{1,64}$/.test(error.code) ? `[${error.code}] ` : '';
+        return code + message;
+      }
+
+      function bridgeRequest(operation, timeoutMs = 45000) {
+        if (!window.aicode || typeof window.aicode.invoke !== 'function') {
+          return Promise.reject(new Error('AiCode 页面桥未就绪。请关闭配置页，停用再启用插件后重新打开。'));
+        }
+        let timer;
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('插件请求超时。请停用再启用插件，然后刷新状态。'), { code: 'PLUGIN_TIMEOUT' })), timeoutMs);
+        });
+        return Promise.race([Promise.resolve().then(operation), timeout]).finally(() => clearTimeout(timer));
+      }
+
+      function invoke(handler, args = {}) {
+        return bridgeRequest(() => window.aicode.invoke(handler, args), handler === 'ui.status' ? 15000 : 45000);
+      }
+
+      function normalizeBaseUrl(input) {
+        if (typeof input !== 'string') throw new TypeError('invalid-url');
+        const value = input.trim();
+        if (!/^https?:\/\//i.test(value) || /[?#\\]/.test(value)) throw new TypeError('invalid-url');
+        let parsed;
+        try {
+          parsed = new URL(value);
+        } catch {
+          throw new TypeError('invalid-url');
+        }
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new TypeError('invalid-url');
+        if (parsed.username || parsed.password || !parsed.hostname) throw new TypeError('invalid-url');
+        const hostname = parsed.hostname.toLowerCase();
+        const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+        if (parsed.protocol === 'http:' && !localHosts.has(hostname)) throw new TypeError('invalid-url');
+        const path = parsed.pathname.replace(/\/+$/, '');
+        if (/\/(?:stream|models|responses|chat\/completions)$/i.test(path)) throw new TypeError('invalid-url');
+        return `${parsed.origin}${path}`;
+      }
+
+      function integerValue(input, minimum, maximum) {
+        if (typeof input.value !== 'string' || input.value.trim() === '') throw new RangeError('invalid-number');
+        const value = Number(input.value);
+        if (!Number.isInteger(value) || value < minimum || value > maximum) throw new RangeError('invalid-number');
+        return value;
+      }
+
+      function collectSettings() {
+        const upstream = normalizeBaseUrl(fields.upstream.value);
+        const port = integerValue(fields.port, 1024, 65535);
+        const timeoutMs = integerValue(fields.timeoutMs, 10000, 600000);
+        const maxTokensCap = integerValue(fields.maxTokensCap, 0, 1000000);
+        const temperature = fields.temperature.value;
+        if (temperature !== 'drop' && temperature !== 'pass') throw new TypeError('invalid-temperature');
+        return { upstream, port, autoStart: fields.autoStart.checked, timeoutMs, maxTokensCap, temperature };
+      }
+
+      function initializeForm(config) {
+        if (formInitialized) return;
+        const value = config && typeof config === 'object' ? config : {};
+        fields.upstream.value = typeof value.upstream === 'string' && value.upstream ? value.upstream : DEFAULTS.upstream;
+        fields.port.value = String(Number.isInteger(value.port) ? value.port : DEFAULTS.port);
+        fields.autoStart.checked = typeof value.autoStart === 'boolean' ? value.autoStart : DEFAULTS.autoStart;
+        fields.timeoutMs.value = String(Number.isInteger(value.timeoutMs) ? value.timeoutMs : DEFAULTS.timeoutMs);
+        fields.maxTokensCap.value = String(Number.isInteger(value.maxTokensCap) && value.maxTokensCap >= 0 ? value.maxTokensCap : DEFAULTS.maxTokensCap);
+        fields.temperature.value = value.temperature === 'pass' ? 'pass' : DEFAULTS.temperature;
+        fields.apiKey.value = '';
+        formInitialized = true;
+      }
+
+      function displayCount(value) {
+        return Number.isFinite(value) && value >= 0 ? Math.floor(value).toLocaleString() : '—';
+      }
+
+      function applyStatus(status, initialize = false) {
+        if (!status || typeof status !== 'object') throw new TypeError('invalid-status');
+        if (initialize) initializeForm(status.config);
+        const running = status.running === true;
+        byId('runningPill').dataset.running = String(running);
+        byId('runningLabel').textContent = running ? '正在运行' : '已停止';
+        byId('configuredLabel').textContent = status.configured === true ? '上游已配置' : '尚未完成上游配置';
+        byId('requestsValue').textContent = displayCount(status.requests);
+        byId('activeValue').textContent = displayCount(status.active);
+        byId('localBaseUrl').textContent = typeof status.localBaseUrl === 'string' && status.localBaseUrl ? status.localBaseUrl : '启动后显示';
+        byId('runtimeError').hidden = !status.lastError;
+        byId('runtimeError').textContent = status.lastError ? displayError({ message: status.lastError }) : '';
+      }
+
+      function setNotice(message, kind = '') {
+        const notice = byId('notice');
+        notice.textContent = message;
+        notice.dataset.kind = kind;
+      }
+
+      function setBusy(action) {
+        busyAction = action;
+        document.querySelectorAll('[data-action]').forEach((button) => {
+          button.disabled = Boolean(action);
+          button.setAttribute('aria-busy', button.dataset.action === action ? 'true' : 'false');
+        });
+        Object.values(fields).forEach((field) => { field.disabled = Boolean(action); });
+      }
+
+      async function withBusy(action, operation) {
+        if (busyAction) return;
+        setNotice('');
+        setBusy(action);
+        try {
+          await operation();
+        } catch (error) {
+          const detail = displayError(error);
+          if (action === 'models') byId('modelsState').textContent = detail || '模型目录读取失败，请检查本机桥与上游连接。';
+          setNotice(detail || '操作未完成。请检查配置、连接状态后重试。', 'error');
+          if (action === 'refresh') {
+            byId('configuredLabel').textContent = detail || '状态读取失败，请检查插件运行时与密钥权限。';
+            byId('runningLabel').textContent = '状态读取失败';
+            byId('runningPill').dataset.running = 'error';
+          }
+        } finally {
+          setBusy('');
+        }
+      }
+
+      async function refreshStatus(initial = false) {
+        await withBusy('refresh', async () => {
+          const status = await invoke('ui.status');
+          applyStatus(status, initial);
+          setNotice('运行状态已更新。', 'success');
+        });
+      }
+
+      async function saveSettings() {
+        await withBusy('save', async () => {
+          let settings;
+          try {
+            settings = collectSettings();
+          } catch {
+            setNotice('请检查上游地址和数值范围。远端上游须使用 HTTPS，地址不能包含凭据、查询参数或片段。', 'error');
+            return;
+          }
+          const apiKey = fields.apiKey.value.trim();
+          if (apiKey && (apiKey.length > 8192 || Array.from(apiKey).some(char => char.charCodeAt(0) <= 32))) {
+            setNotice('API Key 含空白或长度超限，请重新粘贴完整密钥。', 'error');
+            return;
+          }
+          if (apiKey) {
+            sensitiveValue = apiKey;
+            await bridgeRequest(() => window.aicode.secrets.set(SECRET_SLOT, JSON.stringify({ upstream: settings.upstream, apiKey })));
+            fields.apiKey.value = '';
+          }
+          const status = await invoke('ui.save', settings);
+          applyStatus(status);
+          fields.upstream.value = settings.upstream;
+          setNotice('配置已保存。本机桥已停止；需要使用时请重新启动。', 'success');
+        });
+      }
+
+      async function changeRuntime(action) {
+        await withBusy(action, async () => {
+          const status = await invoke(action === 'start' ? 'ui.start' : 'ui.stop');
+          applyStatus(status);
+          setNotice(action === 'start' ? '本机桥已启动，进程内签名缓存已重置。' : '本机桥已停止。', 'success');
+        });
+      }
+
+      function renderModels(models) {
+        const list = byId('modelList');
+        list.replaceChildren();
+        if (!Array.isArray(models)) throw new TypeError('invalid-model-list');
+        byId('modelsState').textContent = models.length ? `已加载 ${models.length} 个模型。` : '上游没有返回可用模型。';
+        models.forEach((model) => {
+          if (!model || typeof model.id !== 'string' || !model.id.trim()) return;
+          const item = document.createElement('li');
+          item.className = 'model-item';
+          const copy = document.createElement('div');
+          copy.className = 'model-copy';
+          const id = document.createElement('span');
+          id.className = 'model-id';
+          id.textContent = model.id;
+          const metadata = document.createElement('span');
+          metadata.className = 'model-meta';
+          const details = [];
+          if (typeof model.owned_by === 'string' && model.owned_by) details.push(model.owned_by);
+          if (Number.isFinite(model.context_window) && model.context_window > 0) details.push(`${model.context_window.toLocaleString()} context`);
+          metadata.textContent = details.join(' · ') || 'MMSP 模型';
+          const button = document.createElement('button');
+          button.className = 'button model-copy-button';
+          button.type = 'button';
+          button.dataset.action = 'copy-model';
+          button.dataset.model = model.id;
+          button.setAttribute('aria-label', `复制模型 ID ${model.id}`);
+          const label = document.createElement('span');
+          label.className = 'button-label';
+          label.textContent = '复制 ID';
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.setAttribute('aria-hidden', 'true');
+          button.append(label, spinner);
+          button.addEventListener('click', () => copyModel(model.id, button));
+          copy.append(id, metadata);
+          item.append(copy, button);
+          list.append(item);
+        });
+      }
+
+      async function loadModels() {
+        await withBusy('models', async () => {
+          byId('modelsState').textContent = '正在读取上游模型目录…';
+          const result = await invoke('ui.models');
+          renderModels(result && result.models);
+          setNotice('模型目录已更新。', 'success');
+        }).catch(() => {
+          byId('modelsState').textContent = '模型目录读取失败，请检查本机桥与上游连接。';
+        });
+      }
+
+      async function bindLocalKey() {
+        await withBusy('bind', async () => {
+          const result = await invoke('ui.bind');
+          if (!result || result.ok !== true) throw new TypeError('bind-failed');
+          setNotice('本机连接密钥已复制。', 'success');
+        });
+      }
+
+      async function copyModel(model, button) {
+        if (busyAction || !model) return;
+        setBusy('copy-model');
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+        try {
+          const result = await invoke('ui.copyModel', { model });
+          if (!result || result.ok !== true) throw new TypeError('copy-failed');
+          setNotice('模型 ID 已复制。', 'success');
+        } catch (error) {
+          setNotice(displayError(error), 'error');
+        } finally {
+          button.disabled = false;
+          button.setAttribute('aria-busy', 'false');
+          setBusy('');
+        }
+      }
+
+      function handleAction(action) {
+        if (action === 'save') return saveSettings();
+        if (action === 'start' || action === 'stop') return changeRuntime(action);
+        if (action === 'refresh') return refreshStatus();
+        if (action === 'models') return loadModels();
+        if (action === 'bind') return bindLocalKey();
+        return undefined;
+      }
+
+      byId('configForm').addEventListener('submit', (event) => {
+        event.preventDefault();
+        void saveSettings();
+      });
+      actionButtons.forEach((button) => {
+        if (button.dataset.action !== 'save') {
+          button.addEventListener('click', () => { void handleAction(button.dataset.action); });
+        }
+      });
+      void refreshStatus(true);
+    })();
+  </script>
+</body>
+</html>
