@@ -432,6 +432,7 @@ export class PluginRuntime {
         modelsCount: models.length,
         latencyMs: Date.now() - startedAt,
         reply: reply.trim().slice(0, 80) || 'OK',
+        models: structuredClone(models),
       };
     } finally {
       controller.abort();
@@ -462,6 +463,10 @@ export class PluginRuntime {
     return {
       'ui.status': () => this.status().catch(error => this.report(error)),
       'ui.save': control(args => this.save(args)),
+      'ui.saveAndStart': control(async args => {
+        await this.save(args);
+        return this.start(typeof args.activeId === 'string' ? args.activeId : undefined);
+      }),
       'ui.start': control(args => this.start(typeof args.id === 'string' ? args.id : undefined)),
       'ui.stop': control(async args => { await this.stop(typeof args.id === 'string' ? args.id : undefined); return this.status(); }),
       'ui.models': args => this.getModels(args?.id).catch(error => this.report(error)),
