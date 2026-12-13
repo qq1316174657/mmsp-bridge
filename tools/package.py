@@ -12,6 +12,15 @@ out.mkdir(parents=True, exist_ok=True)
 manifest = json.loads((root / 'plugin.json').read_text())
 schema = json.loads((root / 'tools/plugin.schema.json').read_text())
 jsonschema.Draft202012Validator(schema).validate(manifest)
+version = manifest['version']
+lock = json.loads((root / 'package-lock.json').read_text())
+if any(meta['version'] != version for meta in [json.loads((root / 'package.json').read_text()), lock, lock['packages']['']]):
+    raise RuntimeError('Package and manifest versions do not match')
+page = (root / 'src/pages/config.html').read_bytes()
+if page != (root / 'dist/pages/config.html').read_bytes() or version.encode() not in page:
+    raise RuntimeError('Build the current settings page before packaging')
+if version not in (root / 'dist/main.js').read_text():
+    raise RuntimeError('Runtime version missing from the build')
 refs = [manifest['runtime']['entry'], manifest['contributes']['configPage']]
 refs += [entry['page'] for entry in manifest['contributes']['uiEntries']]
 refs += [entry['inputSchema'] for entry in manifest['contributes']['tools']]
@@ -24,7 +33,7 @@ for directory in ['dist', 'schemas']:
     runtime_files.extend(sorted((root / directory).rglob('*')))
 source_files = runtime_files + [root / name for name in ['package.json', 'package-lock.json', 'tsconfig.json', 'build.mjs']]
 for directory in ['src', 'tools']:
-    source_files.extend(path for path in sorted((root / directory).rglob('*')) if path.name != 'context-windows.ts')
+    source_files.extend(sorted((root / directory).rglob('*')))
 
 for suffix, files in [('', runtime_files), ('-source', source_files)]:
     dest = out / f"{manifest['id']}_{manifest['version']}{suffix}.zip"

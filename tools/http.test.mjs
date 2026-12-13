@@ -83,6 +83,10 @@ test('model listing filters out ASR/TTS/embedding/search/image/video non-chat mo
   const models=await listModels({baseUrl:url,apiKey:'test-upstream',timeoutMs:1000});
   assert.deepEqual(models.map(m=>m.id),['deepseek-flash','gemini-3.8-flash']);
 });
+test('non-chat-only catalogs stay empty',async t=>{
+  const url=await server(t,(_req,res)=>res.end(JSON.stringify({data:[{id:'demo-tts'},{id:'voice-asr'}]})));
+  assert.deepEqual(await listModels({baseUrl:url,apiKey:'test-upstream'}),[]);
+});
 test('abort cancels stream and successful stop is accepted',async t=>{
   const abort=new AbortController();abort.abort();
   const url=await server(t,(_req,res)=>{res.writeHead(200,{'Content-Type':'text/event-stream'});res.end(`data: ${JSON.stringify(stop)}\n\ndata: [DONE]\n\n`);});

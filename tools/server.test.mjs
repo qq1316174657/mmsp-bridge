@@ -47,12 +47,14 @@ test('local auth gates both chat and model listing',async t=>{
 test('models and nonstream chat roundtrip correct routes, text, usage',async t=>{
   const f=await fixture(t);
   const models=await(await fetch(f.url+'/models',{headers})).json();assert.equal(models.data[0].context_window,32768);
+  assert.equal(f.bridge.status().successfulChats,0);
   const res=await post(f.url,request);assert.equal(res.status,200);
   const data=await res.json();assert.equal(data.choices[0].message.content,'你好');assert.equal(data.usage.total_tokens,17);
   assert.deepEqual(f.seen.map(x=>x.path),['/v1/models','/v1/stream']);
   assert.equal(f.seen[1].body.messages[0].content_items[0].type,'text.done');
   assert.equal(f.seen[1].body.messages[0].content,undefined);
   assert.equal(f.seen[1].auth,`Bearer ${upstreamKey}`);
+  assert.equal(f.bridge.status().successfulChats,1);
 });
 test('SSE renders once and usage chunk closes before DONE',async t=>{
   const f=await fixture(t);const res=await post(f.url,{...request,stream:true,stream_options:{include_usage:true}});
@@ -62,6 +64,7 @@ test('SSE renders once and usage chunk closes before DONE',async t=>{
   const parsed=parts.slice(0,-1).map(JSON.parse);
   assert.equal(parsed.flatMap(x=>x.choices).map(c=>c.delta.content??'').join(''),'你好');
   assert.equal(parsed.at(-1).usage.total_tokens,17);
+  assert.equal(f.bridge.status().successfulChats,1);
 });
 test('signed reply is replayed whole only in the original session',async t=>{
   const f=await fixture(t);const data=await(await post(f.url,request)).json();
@@ -165,14 +168,15 @@ test('busy port fails without choosing a new port',async t=>{
   const second=new BridgeServer({config:f.config,credentials:{upstream:f.config.upstream,apiKey:upstreamKey},localKey:key});
   await assert.rejects(second.start(),e=>e.code==='EADDRINUSE');assert.equal(second.status().running,false);await second.stop();
 });
-function hostFixture(){
-  const files=new Map();const secrets=new Map();let clipboard='';let writes=0;let failWrite=false;
+function hostFixture(files=new Map(), secrets=new Map()){
+  let clipboard='';let writes=0;let failWrite=false;
   const host=async(method,args)=>{
     if(method==='host.fs.stat')return {exists:files.has(args.path)};
     if(method==='host.fs.read')return {content:files.get(args.path),size:1};
     if(method==='host.fs.write'){if(failWrite)throw new Error('disk full');files.set(args.path,args.content);writes++;return {ok:true};}
     if(method==='host.secrets.get')return {value:secrets.get(args.key)??''};
     if(method==='host.secrets.set'){secrets.set(args.key,args.value);return {ok:true};}
+    if(method==='host.secrets.delete'){secrets.delete(args.key);return {ok:true};}
     if(method==='host.clipboard.write'){clipboard=args.text;return {ok:true};}
     throw new Error(`unexpected ${method}`);
   };
@@ -229,16 +233,20 @@ test('upstream key is not accepted as the local bridge credential',async t=>{
   assert.match((await response.json()).error.message,/本机连接密钥/);
   assert.equal(f.seen.length,0);
 });
-test('connectivity test probe max_tokens=1 lifts upstream limit and survives thinking-only response without 502',async t=>{
+test('small probes keep the compatibility budget but never invent an answer or token usage',async t=>{
   const f=await fixture(t,(_req,res,body)=>{
     assert.equal(body.config.max_tokens,512);
     assert.equal(body.config.thinking_level,'none');
     send(res,[delta({type:'thinking.delta',thinking:'thinking'}),delta({type:'thinking.done',thinking:'thinking'}),stop]);
   });
-  const res=await post(f.url,{...request,max_tokens:1});
-  assert.equal(res.status,200);
-  const data=await res.json();
-  assert.equal(data.choices[0].message.content,'OK');
+  for(const stream of [false,true]) {
+    const res=await post(f.url,{...request,max_tokens:1,stream});
+    const text=await res.text();
+    assert.match(text,/no user-visible response/);
+    assert.doesNotMatch(text,/"OK"|"total_tokens"/);
+    if(!stream)assert.equal(res.status,502);
+  }
+  assert.equal(f.bridge.status().successfulChats,0);
 });
 test('multi-upstream configuration starts independent listeners and supports ui.test',async t=>{
   const up1=http.createServer((req,res)=>{
@@ -275,7 +283,87 @@ test('multi-upstream configuration starts independent listeners and supports ui.
   const testRes=await h['ui.test']({id:'up-2'});
   assert.equal(testRes.ok,true);
   assert.equal(testRes.model,'deepseek-flash');
+  assert.equal(testRes.models[0].id,'deepseek-flash');
+  await h['ui.models']({id:'default'});
+  await assert.rejects(h['ui.copyModel']({id:'default',model:'deepseek-flash'}));
+  await h['ui.copyModel']({id:'up-2',model:'deepseek-flash'});
+  assert.equal(f.clipboard,'deepseek-flash');
+  const entries=JSON.parse(f.files.get('data://settings.json')).upstreams;
+  const picked=await h['ui.saveAndStart']({activeId:'up-2',autoStart:true,upstreams:entries,verify:true});
+  assert.equal(picked.upstreams[0].successfulChats,1);
+  assert(picked.upstreams.every(u=>u.running));
+  const only=await h['ui.save']({activeId:'up-2',autoStart:true,upstreams:entries});
+  assert.equal(only.upstreams[0].successfulChats,1);
+  assert.equal(only.upstreams[1].running,false);
+  assert.equal((await fetch(only.upstreams[0].localBaseUrl+'/models',{headers:{Authorization:`Bearer ${localKey}`}})).status,200);
   assert.deepEqual(f.runtime.session({method:'POST',url:`http://127.0.0.1:${p2}/v1/chat/completions`,sessionId:'s2'}),{headers:{'X-MMSP-Session-Id':'s2'}});
+});
+test('loads legacy single and multi-service configurations without rewriting them or changing the local key',async t=>{
+  const up=await fixture(t);
+  for (const multiple of [false,true]) {
+    const settings={...configArgs(),upstream:up.config.upstream,port:await port()};
+    const {autoStart,...service}=settings;
+    if(multiple)settings.upstreams=[{...service,id:'default',name:'旧服务',enabled:true},{...service,id:'secondary',name:'第二个服务',enabled:true,port:await port()}];
+    const files=new Map([['data://settings.json',JSON.stringify(settings)]]);
+    const secrets=new Map([['bridge-api-key',key],['mmsp-credentials',JSON.stringify({upstream:settings.upstream,apiKey:upstreamKey})],['mmsp-cred-secondary',JSON.stringify({upstream:settings.upstream,apiKey:'different-user'})]]);
+    const f=hostFixture(files,secrets);t.after(()=>f.runtime.shutdown());
+    const h=f.handlers;await h['hooks.boot']({});const st=await h['ui.status']({});
+    assert.equal(st.saved,true);assert.equal(st.upstreams.length,multiple?2:1);
+    assert(st.upstreams.every(e=>e.running&&e.configured));
+    assert.equal(f.writes,0);assert.equal(files.get('data://settings.json'),JSON.stringify(settings));
+    await h['ui.bind']({});assert.equal(f.clipboard,key);
+    const last=st.upstreams.at(-1);
+    await (await post(last.localBaseUrl,request)).text();
+    assert.equal(up.seen.at(-1).auth,`Bearer ${multiple?'different-user':upstreamKey}`);
+    await f.runtime.shutdown();
+  }
+});
+test('a second account on the same URL never inherits the first account key',async t=>{
+  const f=hostFixture();t.after(()=>f.runtime.shutdown());
+  const {autoStart,...cfg}=configArgs();
+  f.secrets.set('mmsp-credentials',JSON.stringify({upstream:cfg.upstream,apiKey:upstreamKey}));
+  const st=await f.handlers['ui.save']({autoStart,upstreams:[{...cfg,id:'default',name:'A'},{...cfg,id:'second',name:'B',port:8792}]});
+  assert.equal(st.upstreams[0].configured,true);assert.equal(st.upstreams[1].configured,false);
+  await assert.rejects(f.handlers['ui.start']({id:'second'}),/API Key/);
+});
+test('new key, occupied port, empty reply and write failures preserve the old listener and settings across restart',async t=>{
+  let empty=false;
+  const upstream=await fixture(t,(req,res)=>{
+    if(req.headers.authorization==='Bearer denied-key'){res.writeHead(401);res.end('{"error":{"message":"denied-key"}}');return;}
+    if(req.url==='/v1/models'){res.end(JSON.stringify({data:[{id:'demo'}]}));return;}
+    send(res,empty?[stop]:textEvents);
+  });
+  const f=hostFixture(),h=f.handlers;t.after(()=>f.runtime.shutdown());
+  const stage='mmsp-stage-'+'a'.repeat(32);
+  const data={...configArgs(),upstream:upstream.config.upstream,port:upstream.config.port,activeId:'default',verify:true,stagedKey:stage};
+  const save=(apiKey,extra={})=>{
+    f.secrets.set(stage,JSON.stringify({apiKey,upstream:data.upstream}));
+    return h['ui.saveAndStart']({...data,...extra});
+  };
+  await assert.rejects(save('original-key'),/EADDRINUSE|占用/);
+  assert.equal(f.writes,0);
+  const initial=await save('original-key',{autoPort:true});
+  assert.notEqual(initial.config.port,data.port);data.port=initial.config.port;
+  assert.equal(initial.verification.models[0].id,'demo');
+  assert.equal(initial.upstreams[0].successfulChats,0);
+  assert.equal(upstream.seen.filter(x=>x.path==='/v1/stream').length,1);
+  assert(!JSON.stringify(initial).includes('original-key'));
+  const previous=f.files.get('data://settings.json');assert(!previous.includes('original-key'));
+  await assert.rejects(save('denied-key'),e=>e.message.includes('401')&&!e.message.includes('denied-key'));
+  empty=true;await assert.rejects(save('empty-key'),/empty|正文|no user-visible/i);empty=false;
+  f.failWrite=true;await assert.rejects(save('bad-write-key'),/disk full/);f.failWrite=false;
+  assert.equal(f.files.get('data://settings.json'),previous);
+  const check=async()=>{
+    const r=await post(initial.localBaseUrl,request,{...headers,Authorization:`Bearer ${f.secrets.get('bridge-api-key')}`});
+    assert.equal(r.status,200);await r.text();assert.equal(upstream.seen.at(-1).auth,'Bearer original-key');
+  };
+  await check();await f.runtime.shutdown();
+  const reboot=hostFixture(f.files,f.secrets);t.after(()=>reboot.runtime.shutdown());
+  await reboot.handlers['hooks.boot']({});await check();
+  await assert.rejects(reboot.handlers['ui.remove']({id:'default',revision:'obsolete'}));
+  const removed=await reboot.handlers['ui.remove']({id:'default',revision:(await reboot.handlers['ui.status']({})).revision});
+  assert.equal(removed.configured,false);assert.equal(removed.running,false);
+  assert(![...f.secrets.values()].join('').includes('original-key'));
 });
 test('session hook only annotates configured local chat route',async()=>{
   const f=hostFixture();await f.handlers['ui.status']({});
