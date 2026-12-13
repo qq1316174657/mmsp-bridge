@@ -3115,7 +3115,7 @@ var PluginRuntime = class {
       active: totalActive,
       lastError: this.lastError ?? primary.lastError,
       configured: primary.configured,
-      version: "1.1.0",
+      version: "1.1.2",
       transport: "ndjson",
       config: settings(this.config),
       upstreams: upstreamStatuses
@@ -3358,6 +3358,10 @@ var shutdown = () => {
   deadline.unref();
   void runtime.shutdown().then(() => process.exit(0), () => process.exit(1));
 };
+process.on("uncaughtException", () => {
+});
+process.on("unhandledRejection", () => {
+});
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 process.stdin.once("end", shutdown);
