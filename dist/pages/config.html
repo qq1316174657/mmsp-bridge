@@ -166,7 +166,7 @@
       <div>
         <p class="eyebrow">LOCAL GATEWAY / MMSP</p>
         <h1>本机桥配置</h1>
-        <p class="intro">MMSP 协议桥 1.1.0（通用多上游版）· 支持同时配置多个 MMSP 上游 URL 与独立本地端口，内置一键测试连接。</p>
+        <p class="intro">MMSP 协议桥 1.1.2（通用多上游版）· 支持同时配置多个 MMSP 上游 URL 与独立本地端口，内置一键测试连接。</p>
       </div>
       <div id="runningPill" class="status-pill" data-running="false" role="status" aria-live="polite">
         <span class="status-dot" aria-hidden="true"></span>
@@ -436,7 +436,20 @@
       }
 
       function invoke(handler, args = {}) {
-        return bridgeRequest(() => window.aicode.invoke(handler, args), handler === 'ui.status' ? 15000 : 45000);
+        const timeoutMs = handler === 'ui.status' ? 15000 : 45000;
+        return bridgeRequest(async () => {
+          try {
+            return await window.aicode.invoke(handler, args);
+          } catch (err) {
+            const msg = err && typeof err.message === 'string' ? err.message : '';
+            const code = err && typeof err.code === 'string' ? err.code : '';
+            if (code === 'PLUGIN_EXITED' || msg.includes('PLUGIN_EXITED') || msg.includes('stdout')) {
+              await Promise.resolve();
+              return await window.aicode.invoke(handler, args);
+            }
+            throw err;
+          }
+        }, timeoutMs);
       }
 
       function normalizeBaseUrl(input) {
