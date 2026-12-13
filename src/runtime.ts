@@ -285,7 +285,7 @@ export class PluginRuntime {
       active: totalActive,
       lastError: this.lastError ?? primary.lastError,
       configured: primary.configured,
-      version: '1.1.0',
+      version: '1.1.2',
       transport: 'ndjson',
       config: settings(this.config),
       upstreams: upstreamStatuses,

@@ -16,6 +16,12 @@ const shutdown = () => {
   deadline.unref();
   void runtime.shutdown().then(() => process.exit(0), () => process.exit(1));
 };
+process.on('uncaughtException', () => {
+  // Keep resident bridge process alive across transient socket errors.
+});
+process.on('unhandledRejection', () => {
+  // Keep resident bridge process alive across transient async rejections.
+});
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 process.stdin.once('end', shutdown);
