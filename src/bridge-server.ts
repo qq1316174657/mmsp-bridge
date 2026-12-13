@@ -5,7 +5,7 @@ import type { BridgeConfig, OaiChatRequest } from './types';
 import { UpstreamError } from './types';
 import { buildRequest, BadRequest } from './convert';
 import { FidelityStore, fidelityContextKey } from './fidelity';
-import { TurnTranslator, EmptyResponseError } from './stream';
+import { TurnTranslator } from './stream';
 import { listModels, streamResponse, safeMessage, type CallOptions, type ModelInfo } from './mmsp-client';
 
 export interface Credentials { upstream: string; apiKey: string }
@@ -49,10 +49,27 @@ export class BridgeServer {
   private lastError: string | null = null;
   private modelsCache: { value: ModelInfo[]; until: number } | null = null;
 
-  constructor(private readonly options: BridgeOptions) {}
+  private updating = false;
+  private successfulChats = 0;
+
+  constructor(private options: BridgeOptions) {}
+
+  setUpdating(value: boolean) {
+    if (value && this.controllers.size) throw new Error('当前服务正在处理请求，请在对话结束后再保存。');
+    this.updating = value;
+  }
+
+  reconfigure(options: BridgeOptions) {
+    if (!this.updating || options.config.port !== this.options.config.port) throw new Error('Invalid listener transition');
+    this.options = options;
+    this.store.clear();
+    this.modelsCache = null;
+    this.total = this.successfulChats = 0;
+    this.lastError = null;
+  }
 
   get baseUrl() { return `http://127.0.0.1:${this.options.config.port}/v1`; }
-  status() { return { running: Boolean(this.server?.listening), localBaseUrl: this.baseUrl, requests: this.total, active: this.controllers.size, lastError: this.lastError }; }
+  status() { return { running: Boolean(this.server?.listening), localBaseUrl: this.baseUrl, requests: this.total, successfulChats: this.successfulChats, active: this.controllers.size, lastError: this.lastError }; }
 
   async start() {
     if (this.server) return;
@@ -63,7 +80,11 @@ export class BridgeServer {
     server.headersTimeout = 15000;
     server.keepAliveTimeout = 1000;
     server.maxConnections = 32;
-    server.on('clientError', (_error, socket) => { socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); });
+    server.on('clientError', (_error, socket) => {
+      if (!socket.writable || socket.writableEnded) return socket.destroy();
+      socket.once('error', () => socket.destroy());
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    });
     server.listen(this.options.config.port, '127.0.0.1');
     try { await once(server, 'listening'); } catch (error) { server.close(); throw error; }
     server.on('error', () => { this.lastError = 'Local listener error'; });
@@ -99,7 +120,7 @@ export class BridgeServer {
     if (res.destroyed || res.writableEnded) return;
     const { status, code } = errorInfo(error);
     const message = safeMessage(error, [this.options.credentials.apiKey, this.options.localKey]);
-    this.lastError = message;
+    this.lastError = error instanceof UpstreamError && error.status ? `HTTP ${error.status} · ${message}` : message;
     const json = JSON.stringify({ error: { message, type: status === 400 ? 'invalid_request_error' : 'api_error', code } });
     if (res.headersSent) {
       res.end(`data: ${json}\n\ndata: [DONE]\n\n`);
@@ -118,6 +139,12 @@ export class BridgeServer {
 
   private async handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (this.updating) {
+      res.writeHead(503, { 'Retry-After': '2', 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: '服务正在更新，请稍后重试。' } }));
+      req.resume();
+      return;
+    }
     if (!this.authorize(req)) {
       this.respondError(res, new Error('本机连接密钥不正确。请在插件页复制本机连接密钥，填入 AiCode 供应商的 API Key 栏。上游 MMSP Key 只填在插件页。'), 401);
       req.resume();
@@ -152,7 +179,11 @@ export class BridgeServer {
       } else {
         const body = await readJson(req);
         if (controller.signal.aborted) throw controller.signal.reason;
+        const current = this.options;
         await this.chat(body, req, res, controller.signal);
+        const markSent = () => { if (this.options === current) this.successfulChats++; };
+        if (res.writableFinished) markSent();
+        else if (!res.destroyed) res.once('finish', markSent);
       }
       this.lastError = null;
     } catch (error) {
@@ -172,8 +203,6 @@ export class BridgeServer {
     const session = req.headers['x-mmsp-session-id'] ?? req.headers['x-aicode-session-id'];
     if (session !== undefined && (typeof session !== 'string' || session.length > 256)) throw new BadRequest('Invalid session id');
     const scope = typeof session === 'string' && session ? createHash('sha256').update(JSON.stringify([this.options.credentials.upstream, this.options.credentials.apiKey, session])).digest('hex') : undefined;
-    const requestedMaxTokens = body.max_completion_tokens ?? body.max_tokens;
-    const isTinyProbe = typeof requestedMaxTokens === 'number' && requestedMaxTokens <= 64;
     const built = buildRequest(body, { config: this.options.config, store: this.store, sessionId: scope, scope });
     const translator = new TurnTranslator(built.model, this.options.config.reasoningField);
     let endChunks: unknown[] = [];
@@ -195,39 +224,18 @@ export class BridgeServer {
       heartbeat.unref();
     };
     try {
-      try {
-        for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
-          const chunks = translator.push(event);
-          if (event.event_type === 'stop') { endChunks = chunks; continue; }
-          if (stream && chunks.length) {
-            for (const chunk of chunks) {
-              if (chunk.choices?.some((choice: { delta?: { tool_calls?: unknown[] } }) => choice.delta?.tool_calls)) {
-                toolChunks.push(chunk);
-              } else {
-                start();
-                await write(res, `data: ${JSON.stringify(chunk)}\n\n`, signal);
-              }
-            }
-          }
-        }
-      } catch (streamError) {
-        if (streamError instanceof EmptyResponseError && isTinyProbe) {
-          if (stream) {
-            start();
-            await write(res, `data: ${JSON.stringify({ id: translator.id, object: 'chat.completion.chunk', created: translator.created, model: built.model, choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: null, logprobs: null }] })}\n\n`, signal);
-            await write(res, `data: ${JSON.stringify({ id: translator.id, object: 'chat.completion.chunk', created: translator.created, model: built.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop', logprobs: null }] })}\n\n`, signal);
-            res.end('data: [DONE]\n\n');
+      for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
+        const chunks = translator.push(event);
+        if (event.event_type === 'stop') { endChunks = chunks; continue; }
+        if (!stream) continue;
+        for (const chunk of chunks) {
+          if (chunk.choices?.some((choice: { delta?: { tool_calls?: unknown[] } }) => choice.delta?.tool_calls)) {
+            toolChunks.push(chunk);
           } else {
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({
-              id: translator.id, object: 'chat.completion', created: translator.created, model: built.model,
-              choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop', logprobs: null }],
-              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-            }));
+            start();
+            await write(res, `data: ${JSON.stringify(chunk)}\n\n`, signal);
           }
-          return;
         }
-        throw streamError;
       }
       const result = translator.result();
       const names = result.toolCalls.map(call => call.name);

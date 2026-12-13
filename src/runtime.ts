@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { hostCall, HostMethodMap, HostParamsOf, HostResultOf, PluginArgs, PluginHandler } from '@jieapi/plugin-sdk';
-import { DEFAULT_CONFIG, SECRET_KEY, type BridgeConfig } from './types';
+import { DEFAULT_CONFIG, SECRET_KEY, UpstreamError, type BridgeConfig } from './types';
+import { TurnTranslator, EmptyResponseError } from './stream';
 import { BridgeServer, type Credentials } from './bridge-server';
 import { listModels, streamResponse, normalizeBaseUrl, safeMessage, type ModelInfo } from './mmsp-client';
 
@@ -28,6 +29,9 @@ export interface UpstreamStatus extends UpstreamEntry {
   localBaseUrl: string;
   requests: number;
   active: number;
+  successfulChats: number;
+  modelCount: number | null;
+  verification: { model: string; latencyMs: number; checkedAt: number } | null;
   lastError: string | null;
 }
 
@@ -84,7 +88,8 @@ function validateEntry(value: unknown, index: number): UpstreamEntry {
   if (Object.keys(value).some(key => !itemFields.includes(key as typeof itemFields[number]))) {
     throw new Error('Invalid upstream entry fields');
   }
-  const id = typeof value.id === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(value.id.trim()) ? value.id.trim() : `up-${index + 1}`;
+  if (typeof value.id !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(value.id)) throw new Error('Invalid service identifier');
+  const id = value.id;
   const name = typeof value.name === 'string' && value.name.trim() ? value.name.trim().slice(0, 60) : `MMSP 上游 ${index + 1}`;
   if (typeof value.upstream !== 'string') throw new Error('MMSP Base URL is required');
   validateNumbers(value);
@@ -143,11 +148,14 @@ export class PluginRuntime {
   private lastError: string | null = null;
   private localKey = '';
   private readonly knownUpstreamKeys = new Set<string>();
-  private models: ModelInfo[] = [];
+  private readonly models = new Map<string, ModelInfo[]>();
+  private readonly verified = new Map<string, NonNullable<UpstreamStatus['verification']>>();
+  private readonly slots = new Map<string, string>();
   private closing = false;
-  private revision = 0;
+  private revision = 'initial';
+  private saved = false;
   private transportError: Error | null = null;
-  private readonly active = new Set<AbortController>();
+  private readonly active = new Map<string, AbortController>();
 
   constructor(private readonly host: typeof hostCall, private readonly hostTimeoutMs = 10000) {}
 
@@ -179,6 +187,19 @@ export class PluginRuntime {
         const parsed = parseSavedState(data);
         this.config = parsed.config;
         this.upstreams = parsed.upstreams;
+        this.saved = true;
+        if (object(data) && Array.isArray(data.upstreams)) {
+          if (typeof data.revision === 'string') this.revision = data.revision;
+          this.saved = data.saved !== false;
+          if (object(data.slots)) {
+            for (const entry of this.upstreams) {
+              if (!Object.hasOwn(data.slots, entry.id)) continue;
+              const slot = data.slots[entry.id];
+              if (typeof slot !== 'string' || !/^mmsp-live-[a-f0-9]{32}$/.test(slot)) throw new Error('Invalid service key reference');
+              this.slots.set(entry.id, slot);
+            }
+          }
+        }
       }
       this.loaded = true;
     })().finally(() => { this.loadPromise = null; });
@@ -188,35 +209,34 @@ export class PluginRuntime {
   private parseSecretRecord(raw: string, expectedUpstream: string): Credentials | null {
     let value: unknown;
     try { value = JSON.parse(raw); } catch { throw new Error('Stored MMSP credential is invalid; save the API Key again'); }
-    if (!object(value) || typeof value.apiKey !== 'string' || !value.apiKey || /\s/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== 'string') {
+    if (!object(value) || typeof value.apiKey !== 'string' || !value.apiKey || /[^\x21-\x7e]/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== 'string') {
       throw new Error('Stored MMSP credential is invalid');
     }
+    if (this.knownUpstreamKeys.size >= 96) this.knownUpstreamKeys.delete(this.knownUpstreamKeys.values().next().value!);
     this.knownUpstreamKeys.add(value.apiKey);
     if (normalizeBaseUrl(value.upstream) !== expectedUpstream) return null;
     return { apiKey: value.apiKey, upstream: expectedUpstream };
   }
 
-  private async credentialsFor(entry: UpstreamEntry): Promise<Credentials | null> {
-    if (entry.id !== 'default') {
-      const scoped = await this.hostRequest('host.secrets.get', { key: `mmsp-cred-${entry.id}` });
-      if (scoped?.value) {
-        const matched = this.parseSecretRecord(scoped.value, entry.upstream);
-        if (matched) return matched;
-      }
-    }
-    const legacy = await this.hostRequest('host.secrets.get', { key: SECRET_KEY });
-    if (legacy?.value) {
-      const matched = this.parseSecretRecord(legacy.value, entry.upstream);
-      if (matched) return matched;
-    }
-    if (entry.id === 'default') {
-      const scopedDefault = await this.hostRequest('host.secrets.get', { key: 'mmsp-cred-default' });
-      if (scopedDefault?.value) {
-        const matched = this.parseSecretRecord(scopedDefault.value, entry.upstream);
-        if (matched) return matched;
-      }
+  private credentialKeys(id: string): string[] {
+    const key = this.slots.get(id);
+    if (key) return [key];
+    return id === 'default' ? [SECRET_KEY, 'mmsp-cred-default'] : [`mmsp-cred-${id}`];
+  }
+
+  private async credentialsFor(entry: UpstreamEntry, stage?: string): Promise<Credentials | null> {
+    for (const key of stage ? [stage] : this.credentialKeys(entry.id)) {
+      const record = await this.hostRequest('host.secrets.get', { key });
+      if (!record?.value) continue;
+      const credentials = this.parseSecretRecord(record.value, entry.upstream);
+      if (credentials) return credentials;
     }
     return null;
+  }
+
+  private async forgetSecret(key: string) {
+    try { await this.hostRequest('host.secrets.delete', { key }); }
+    catch { process.stderr.write('[local.mmsp-bridge] Key cleanup failed\n'); }
   }
 
   private async key() {
@@ -253,14 +273,21 @@ export class PluginRuntime {
 
   async status() {
     await this.load();
+    const revision = this.revision;
     const upstreamStatuses: UpstreamStatus[] = [];
     for (const entry of this.upstreams) {
-      const configured = Boolean(await this.credentialsFor(entry));
+      let configured = false;
+      try { configured = Boolean(await this.credentialsFor(entry)); }
+      catch (error) {
+        if (!(error instanceof Error && error.message.startsWith('Stored MMSP credential'))) throw error;
+        this.errors.set(entry.id, '服务密钥读取失败，请重新填写。');
+      }
       const bridge = this.bridges.get(entry.id);
       const bStatus = bridge?.status() ?? {
         running: false,
         localBaseUrl: `http://127.0.0.1:${entry.port}/v1`,
         requests: 0,
+        successfulChats: 0,
         active: 0,
         lastError: this.errors.get(entry.id) ?? null,
       };
@@ -271,9 +298,13 @@ export class PluginRuntime {
         localBaseUrl: bStatus.localBaseUrl,
         requests: bStatus.requests,
         active: bStatus.active,
-        lastError: bStatus.lastError ?? this.errors.get(entry.id) ?? null,
+        successfulChats: bStatus.successfulChats,
+        modelCount: this.models.get(entry.id)?.length ?? null,
+        verification: this.verified.get(entry.id) ?? null,
+        lastError: this.errors.get(entry.id) ?? bStatus.lastError,
       });
     }
+    this.checkRevision(revision);
     const primary = upstreamStatuses[0];
     const anyRunning = upstreamStatuses.some(item => item.running);
     const totalRequests = upstreamStatuses.reduce((sum, item) => sum + item.requests, 0);
@@ -285,7 +316,9 @@ export class PluginRuntime {
       active: totalActive,
       lastError: this.lastError ?? primary.lastError,
       configured: primary.configured,
-      version: '1.1.2',
+      version: '1.2.0',
+      revision: this.revision,
+      saved: this.saved,
       transport: 'ndjson',
       config: settings(this.config),
       upstreams: upstreamStatuses,
@@ -299,8 +332,9 @@ export class PluginRuntime {
   }
 
   private async stop(id?: string) {
-    this.revision++;
-    for (const task of this.active) task.abort(new Error('MMSP bridge stopped'));
+    for (const [key, task] of this.active) {
+      if (!id || key === id) task.abort(new Error('MMSP bridge stopped'));
+    }
     if (id) {
       await this.stopOne(id);
       return;
@@ -312,10 +346,9 @@ export class PluginRuntime {
   }
 
   private async startEntry(entry: UpstreamEntry, localKey: string) {
+    if (this.bridges.get(entry.id)?.status().running) return;
     const credentials = await this.credentialsFor(entry);
-    if (!credentials) {
-      throw new Error(`上游「${entry.name}」尚未保存与当前 Base URL 配套的 API Key，请先保存密钥再启动。`);
-    }
+    if (!credentials) throw new Error('请为当前服务地址保存服务密钥（API Key）后再启动。');
     await this.stopOne(entry.id);
     const bridge = new BridgeServer({
       config: toBridgeConfig(entry, this.config.autoStart),
@@ -343,100 +376,227 @@ export class PluginRuntime {
       this.lastError = null;
       return this.status();
     }
-    const candidates: UpstreamEntry[] = [];
+    let failure: Error | undefined;
     for (const entry of this.upstreams) {
-      if (entry.enabled && (await this.credentialsFor(entry))) {
-        candidates.push(entry);
+      if (!entry.enabled) continue;
+      try { await this.startEntry(entry, localKey); }
+      catch (error) {
+        const message = safeMessage(error, [this.localKey, ...this.knownUpstreamKeys]);
+        this.errors.set(entry.id, message);
+        failure = new Error(message);
       }
     }
-    if (candidates.length === 0) {
-      const primary = this.upstreams[0];
-      await this.startEntry(primary, localKey);
-    } else {
-      for (const entry of candidates) {
-        await this.startEntry(entry, localKey);
-      }
-    }
-    this.lastError = null;
+    if (failure && !this.bridges.size) throw failure;
+    this.lastError = failure?.message ?? null;
     return this.status();
   }
 
-  private async save(args: PluginArgs) {
-    await this.load();
-    const parsed = parseSavedState(args);
-    const payload = Array.isArray(args.upstreams)
-      ? { ...settings(parsed.config), upstreams: parsed.upstreams }
-      : settings(parsed.config);
-    await this.hostRequest('host.fs.write', { path: CONFIG_PATH, content: JSON.stringify(payload) });
-    await this.stop();
-    this.config = parsed.config;
-    this.upstreams = parsed.upstreams;
-    this.models = [];
-    this.lastError = null;
-    this.errors.clear();
-    return this.status();
+  private checkRevision(revision: unknown) {
+    if (revision !== undefined && revision !== this.revision) throw new Error('服务配置已变更，请重新打开配置页后再操作。');
   }
 
-  private async getModels(targetId?: unknown) {
+  private async persist(entries: UpstreamEntry[], autoStart: boolean, slots: Map<string, string>, saved = true) {
+    if (this.closing) throw new Error('MMSP plugin is shutting down');
+    const config = toBridgeConfig(entries[0], autoStart);
+    const revision = randomBytes(16).toString('hex');
+    const payload = { ...settings(config), upstreams: entries, slots: Object.fromEntries(slots), revision, saved };
+    const result = await this.hostRequest('host.fs.write', { path: CONFIG_PATH, content: JSON.stringify(payload) });
+    if (result?.ok === false) throw new Error('配置写入失败，请检查存储空间。');
+    const previous = new Map(this.upstreams.map(item => [item.id, item]));
+    this.upstreams = entries.map(item => {
+      const prior = previous.get(item.id);
+      return prior && JSON.stringify(item) === JSON.stringify(prior) && this.slots.get(item.id) === slots.get(item.id) ? prior : item;
+    });
+    this.config = config;
+    this.slots.clear();
+    for (const [id, slot] of slots) this.slots.set(id, slot);
+    this.revision = revision;
+    this.saved = saved;
+    this.lastError = null;
+  }
+
+  private clearEntry(id: string) {
+    this.active.get(id)?.abort(new Error('服务配置已变更，请重新检查。'));
+    this.models.delete(id);
+    this.verified.delete(id);
+    this.errors.delete(id);
+  }
+
+  private async remove(args: PluginArgs) {
     await this.load();
-    const revision = this.revision;
-    if (this.closing || this.active.size >= 4) throw new Error('MMSP model refresh is unavailable or busy');
-    const entry = this.resolveEntry(targetId);
-    const credentials = await this.credentialsFor(entry);
-    if (this.closing || revision !== this.revision) throw new Error('MMSP settings changed; refresh models again');
-    if (!credentials) throw new Error(`请先为上游「${entry.name}」保存 API Key，再刷新模型。`);
-    if (this.active.size >= 4) throw new Error('MMSP model refresh is busy');
-    const controller = new AbortController();
-    this.active.add(controller);
-    const upstream = entry.upstream;
+    this.checkRevision(args.revision);
+    if (typeof args.id !== 'string' || !args.id.trim()) throw new Error('请选择要移除的服务。');
+    const { id } = this.resolveEntry(args.id);
+    const entries = this.upstreams.filter(item => item.id !== id);
+    const keys = this.credentialKeys(id);
+    const slots = new Map(this.slots);
+    slots.delete(id);
+    const bridge = this.bridges.get(id);
+    bridge?.setUpdating(true);
     try {
-      const models = await listModels({ baseUrl: upstream, apiKey: credentials.apiKey, timeoutMs: 25000, signal: controller.signal });
-      if (controller.signal.aborted || this.closing || revision !== this.revision) throw new Error('MMSP settings changed; refresh models again');
-      this.models = models;
-      return { id: entry.id, name: entry.name, models: structuredClone(models) };
-    } finally { controller.abort(); this.active.delete(controller); }
+      await this.persist(entries.length ? entries : [defaultEntry()], this.config.autoStart, slots, !!entries.length);
+      this.clearEntry(id);
+      await this.stopOne(id);
+      for (const key of keys) await this.forgetSecret(key);
+    } finally { bridge?.setUpdating(false); }
+    return this.status();
   }
 
-  private async testUpstream(args: PluginArgs) {
+  private async reserve(entry: UpstreamEntry, credentials: Credentials, localKey: string, entries: UpstreamEntry[], auto: boolean) {
+    const taken = new Set(entries.filter(e => e.id !== entry.id).map(e => e.port));
+    const preferred = entry.port;
+    for (let i = 0; i < (auto ? 96 : 1); i++) {
+      const port = i === 0 ? preferred : DEFAULT_CONFIG.port + i - 1;
+      if (taken.has(port) || (i && port === preferred)) continue;
+      const config = toBridgeConfig({ ...entry, port }, this.config.autoStart);
+      const bridge = new BridgeServer({ config, credentials, localKey });
+      bridge.setUpdating(true);
+      try {
+        await bridge.start();
+        entry.port = port;
+        return bridge;
+      } catch (error) {
+        await bridge.stop();
+        if (!auto || !object(error) || error.code !== 'EADDRINUSE') throw error;
+      }
+    }
+    throw new Error('没有空闲端口，请在高级设置中更换本地端口。');
+  }
+
+  private async save(args: PluginArgs, startAfter = false) {
     await this.load();
-    const entry = this.resolveEntry(args.id);
-    const credentials = await this.credentialsFor(entry);
-    if (!credentials) throw new Error(`请先为上游「${entry.name}」保存 API Key，再执行测试连接。`);
+    const { activeId, autoPort, stagedKey, verify, revision, ...input } = args;
+    this.checkRevision(revision);
+    const { upstreams: entries, config } = parseSavedState(input);
+    const entry = activeId === undefined ? entries[0] : entries.find(e => e.id === activeId);
+    if (!entry) throw new Error('服务不存在，请刷新状态。');
+    if (stagedKey !== undefined && (typeof stagedKey !== 'string' || !/^mmsp-stage-[a-f0-9]{32}$/.test(stagedKey))) throw new Error('临时密钥无效，请重新填写。');
+    const stage = typeof stagedKey === 'string' ? stagedKey : undefined;
+    if (this.bridges.get(entry.id)?.status().active) throw new Error('当前服务正在处理请求，请在对话结束后再保存。');
+    const old = this.upstreams.find(e => e.id === entry.id);
+    if (activeId !== undefined && this.saved) {
+      const others = (list: UpstreamEntry[]) => JSON.stringify(list.filter(e => e.id !== activeId));
+      if (others(entries) !== others(this.upstreams)) throw new Error('其他服务配置已变更，请重新打开配置页。');
+    }
+    const credentials = await this.credentialsFor(entry, stage);
+    if ((startAfter || stage || activeId !== undefined) && !credentials) throw new Error('请为此服务地址填写服务密钥（API Key）。');
+    const slots = new Map(this.slots);
+    const retired: string[] = [];
+    const changed = new Set([entry.id]);
+    for (const prior of this.upstreams) {
+      const next = entries.find(e => e.id === prior.id);
+      if (JSON.stringify(next) !== JSON.stringify(prior)) changed.add(prior.id);
+      if (!next || next.upstream !== prior.upstream) {
+        if (slots.has(prior.id)) retired.push(slots.get(prior.id)!);
+        slots.delete(prior.id);
+      }
+    }
+    const previous = this.bridges.get(entry.id);
+    const reuse = !!previous && old?.port === entry.port;
+    const localKey = startAfter || stage ? await this.key() : '';
+    if (credentials && credentials.apiKey === localKey) throw new Error('请填写服务商提供的密钥，不能使用 AiCode 专用密钥。');
+    const locked: BridgeServer[] = [];
+    let candidate: BridgeServer | undefined;
+    let freshSlot: string | undefined;
+    let committed = false;
+    try {
+      if (startAfter && !reuse) candidate = await this.reserve(entry, credentials!, localKey, entries, autoPort === true);
+      const verification = startAfter && verify === true ? await this.probe(entry, credentials!, true) : undefined;
+      for (const id of changed) {
+        const bridge = this.bridges.get(id);
+        if (bridge) { bridge.setUpdating(true); locked.push(bridge); }
+      }
+      // Atomic settings write selects the new encrypted record only after validation succeeds.
+      if (stage) {
+        freshSlot = 'mmsp-live-' + randomBytes(16).toString('hex');
+        const result = await this.hostRequest('host.secrets.set', { key: freshSlot, value: JSON.stringify(credentials) });
+        if (result?.ok === false) throw new Error('服务密钥写入失败。');
+        retired.push(...this.credentialKeys(entry.id));
+        slots.set(entry.id, freshSlot);
+      }
+      await this.persist(entries, config.autoStart, slots);
+      committed = true;
+      for (const id of changed) {
+        this.clearEntry(id);
+        if (startAfter && id === entry.id && reuse) {
+          previous!.reconfigure({ config: toBridgeConfig(entry, config.autoStart), credentials: credentials!, localKey });
+        } else await this.stopOne(id);
+      }
+      if (candidate) {
+        this.bridges.set(entry.id, candidate);
+        candidate.setUpdating(false);
+      }
+      for (const bridge of locked) bridge.setUpdating(false);
+      if (verification) this.recordCheck(verification);
+      for (const key of new Set(retired)) await this.forgetSecret(key);
+      return { ...await this.status(), verification };
+    } finally {
+      if (!committed) {
+        for (const bridge of locked) bridge.setUpdating(false);
+        await candidate?.stop();
+        if (freshSlot && !this.transportError) await this.forgetSecret(freshSlot);
+      }
+    }
+  }
+
+  private async probe(entry: UpstreamEntry, credentials: Credentials, chat: boolean, requested?: unknown) {
+    if (this.closing || this.active.size >= 4 || this.active.has(entry.id)) throw new Error('服务正在检查中，请稍后重试。');
     const controller = new AbortController();
-    this.active.add(controller);
+    this.active.set(entry.id, controller);
     const startedAt = Date.now();
+    const options = { baseUrl: entry.upstream, apiKey: credentials.apiKey, signal: controller.signal };
+    let phase = '模型目录';
     try {
-      const models = await listModels({ baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 20000, signal: controller.signal });
-      this.models = models;
-      const requestedModel = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : '';
-      const preferred = requestedModel ||
-        models.find(m => m.id === 'gemini-3.8-flash')?.id ||
-        models.find(m => m.id === 'deepseek-flash')?.id ||
-        models[0]?.id;
-      if (!preferred) throw new Error('上游未返回可用的对话模型');
-      let reply = '';
+      const models = await listModels({ ...options, timeoutMs: Math.min(entry.timeoutMs, 15000) });
+      const result = { id: entry.id, name: entry.name, models, modelsCount: models.length };
+      if (!chat) return { ...result, ok: false, model: '', latencyMs: Date.now() - startedAt };
+      if (!models.length) throw new Error('没有可用的对话模型，请检查账号权限。');
+      const model = typeof requested === 'string' && requested.trim() ? requested.trim() :
+        (models.find(m => /(?:^|[-/])flash(?:$|-)/i.test(m.id)) ?? models[0]).id;
+      if (!models.some(m => m.id === model)) throw new Error('所选模型不在目录中，请重新选择。');
+      phase = '对话测试';
+      const translator = new TurnTranslator(model, DEFAULT_CONFIG.reasoningField);
       for await (const event of streamResponse({
-        model: preferred,
+        model,
         messages: [{ role: 'user', content_items: [{ type: 'text.done', text: 'Reply with OK' }] }],
-        config: { max_tokens: 512, thinking_level: 'none' },
-      }, { baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 25000, signal: controller.signal })) {
-        for (const item of event.content_items ?? []) {
-          if (item.type === 'text.delta' && typeof item.text === 'string') reply += item.text;
-        }
-      }
-      return {
-        ok: true,
-        id: entry.id,
-        name: entry.name,
-        model: preferred,
-        modelsCount: models.length,
-        latencyMs: Date.now() - startedAt,
-        reply: reply.trim().slice(0, 80) || 'OK',
-        models: structuredClone(models),
-      };
+        config: { max_tokens: Math.min(entry.maxTokensCap || 512, 512), thinking_level: 'none' },
+      }, { ...options, timeoutMs: Math.min(entry.timeoutMs, 25000) })) translator.push(event);
+      if (!translator.result().text.trim()) throw new EmptyResponseError();
+      return { ...result, ok: true, model, latencyMs: Date.now() - startedAt };
+    } catch (error) {
+      const http = error instanceof UpstreamError && error.status ? `HTTP ${error.status} · ` : '';
+      const message = error instanceof EmptyResponseError ? '模型没有返回正文，请检查输出上限或更换模型。' : safeMessage(error, [credentials.apiKey, this.localKey]);
+      throw new Error(`${phase} · ${http}${message}`);
     } finally {
       controller.abort();
-      this.active.delete(controller);
+      this.active.delete(entry.id);
+    }
+  }
+
+  private recordCheck(result: { id: string; models: ModelInfo[]; ok: boolean; model: string; latencyMs: number }) {
+    this.models.set(result.id, result.models);
+    this.errors.delete(result.id);
+    if (result.ok) this.verified.set(result.id, { model: result.model, latencyMs: result.latencyMs, checkedAt: Date.now() });
+  }
+
+  private async checkService(args: PluginArgs, chat: boolean) {
+    await this.load();
+    this.checkRevision(args.revision);
+    const entry = this.resolveEntry(args.id);
+    const credentials = await this.credentialsFor(entry);
+    if (!credentials) throw new Error('请先保存服务密钥（API Key）。');
+    if (entry !== this.resolveEntry(entry.id)) throw new Error('配置已变更，请重新检查。');
+    try {
+      const result = await this.probe(entry, credentials, chat, args.model);
+      if (entry !== this.resolveEntry(entry.id)) throw new Error('配置已变更，请重新检查。');
+      this.recordCheck(result);
+      return chat ? result : { id: entry.id, name: entry.name, models: result.models };
+    } catch (error) {
+      if (entry === this.upstreams.find(e => e.id === entry.id)) {
+        this.verified.delete(entry.id);
+        this.errors.set(entry.id, safeMessage(error, [credentials.apiKey, this.localKey]));
+      }
+      throw error;
     }
   }
 
@@ -463,38 +623,41 @@ export class PluginRuntime {
     return {
       'ui.status': () => this.status().catch(error => this.report(error)),
       'ui.save': control(args => this.save(args)),
-      'ui.saveAndStart': control(async args => {
-        await this.save(args);
-        return this.start(typeof args.activeId === 'string' ? args.activeId : undefined);
+      'ui.saveAndStart': control(args => this.save(args, true)),
+      'ui.remove': control(args => this.remove(args)),
+      'ui.start': control(async args => {
+        await this.load();
+        this.checkRevision(args.revision);
+        return this.start(typeof args.id === 'string' ? args.id : undefined);
       }),
-      'ui.start': control(args => this.start(typeof args.id === 'string' ? args.id : undefined)),
-      'ui.stop': control(async args => { await this.stop(typeof args.id === 'string' ? args.id : undefined); return this.status(); }),
-      'ui.models': args => this.getModels(args?.id).catch(error => this.report(error)),
-      'ui.test': args => this.testUpstream(args ?? {}).catch(error => this.report(error)),
+      'ui.stop': control(async args => {
+        await this.load();
+        this.checkRevision(args.revision);
+        await this.stop(typeof args.id === 'string' ? args.id : undefined);
+        return this.status();
+      }),
+      'ui.models': args => this.checkService(args ?? {}, false).catch(error => this.report(error)),
+      'ui.test': args => this.checkService(args ?? {}, true).catch(error => this.report(error)),
       'ui.bind': control(async () => { await this.load(); await this.hostRequest('host.clipboard.write', { text: await this.key() }); return { ok: true }; }),
       'ui.copyUrl': control(async args => {
         await this.load();
+        this.checkRevision(args.revision);
         const entry = this.resolveEntry(args.id);
         const url = `http://127.0.0.1:${entry.port}/v1`;
         await this.hostRequest('host.clipboard.write', { text: url });
         return { ok: true, url };
       }),
       'ui.copyModel': control(async args => {
-        if (typeof args.model !== 'string' || !this.models.some(model => model.id === args.model)) throw new Error('Refresh models and select a listed model');
+        await this.load();
+        const entry = this.resolveEntry(args.id);
+        if (typeof args.model !== 'string' || !this.models.get(entry.id)?.some(model => model.id === args.model)) throw new Error('请刷新当前服务的模型目录再复制。');
         await this.hostRequest('host.clipboard.write', { text: args.model });
         return { ok: true };
       }),
       'hooks.boot': control(async () => {
         await this.load();
         if (!this.config.autoStart) return { started: false };
-        let anyConfigured = false;
-        for (const entry of this.upstreams) {
-          if (entry.enabled && (await this.credentialsFor(entry))) {
-            anyConfigured = true;
-            break;
-          }
-        }
-        if (!anyConfigured) return { started: false };
+        if (!this.saved) return { started: false };
         await this.start();
         return { started: true };
       }),
@@ -510,5 +673,7 @@ export class PluginRuntime {
     await this.stop();
     this.localKey = '';
     this.knownUpstreamKeys.clear();
+    this.models.clear();
+    this.verified.clear();
   }
 }

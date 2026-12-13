@@ -34,6 +34,7 @@ export function nonChatModelKind(model: string): string | null {
 
 export function normalizeBaseUrl(raw: string): string {
   let url: URL;
+  if (!/^https?:\/\//i.test(raw.trim()) || /[?#\\\s]/.test(raw.trim())) throw new Error('Invalid MMSP Base URL');
   try { url = new URL(raw.trim()); } catch { throw new Error('Invalid MMSP Base URL'); }
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
   if (!['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback) ||
@@ -41,7 +42,7 @@ export function normalizeBaseUrl(raw: string): string {
     throw new Error('MMSP Base URL requires HTTPS (HTTP only on loopback), without credentials, query or fragment');
   }
   url.pathname = url.pathname.replace(/\/+$/, '');
-  if (/\/(stream|models|chat\/completions|responses)$/.test(url.pathname)) {
+  if (/\/(stream|models|chat\/completions|responses)$/i.test(url.pathname)) {
     throw new Error('Enter the MMSP Base URL, not an inference or models route');
   }
   return url.toString().replace(/\/+$/, '');
@@ -115,7 +116,9 @@ async function open(options: CallOptions, route: string, request?: MmspRequest) 
     return { response, dispose, controller };
   } catch (error) {
     dispose();
-    throw new Error(safeMessage(error, [options.apiKey]));
+    const reason = error instanceof Error && record(error.cause) ? error.cause.code : undefined;
+    const prefix = typeof reason === 'string' && /^(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|CERT_HAS_EXPIRED)$/.test(reason) ? `${reason}: ` : '';
+    throw new Error(prefix + safeMessage(error, [options.apiKey]));
   }
 }
 
@@ -207,7 +210,10 @@ export async function listModels(options: CallOptions): Promise<ModelInfo[]> {
   try {
     const text = await readLimited(response.body, response.status === 200 ? 4 * 1024 * 1024 : 65536);
     let parsed: unknown;
-    try { parsed = JSON.parse(text); } catch { throw new Error(`MMSP models HTTP ${response.status}: invalid JSON`); }
+    try { parsed = JSON.parse(text); } catch {
+      if (response.status !== 200) throw upstreamError({}, response.status, options.apiKey);
+      throw new Error('MMSP models HTTP 200: invalid JSON');
+    }
     if (response.status !== 200) throw upstreamError(parsed, response.status, options.apiKey);
     if (!record(parsed) || !Array.isArray(parsed.data) || parsed.data.length > 2000) throw new Error('Invalid MMSP model list');
     const ids = new Set<string>();
@@ -218,8 +224,7 @@ export async function listModels(options: CallOptions): Promise<ModelInfo[]> {
       if (typeof row.context_window === 'number' && Number.isSafeInteger(row.context_window) && row.context_window > 0) model.context_window = row.context_window;
       return model;
     });
-    const chatOnly = all.filter(model => nonChatModelKind(model.id) === null);
-    return chatOnly.length > 0 ? chatOnly : all;
+    return all.filter(model => nonChatModelKind(model.id) === null);
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
