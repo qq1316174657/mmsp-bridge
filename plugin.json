@@ -1,25 +1,77 @@
 {
   "manifestVersion": 1,
-  "id": "local.mmsp-bridge",
-  "name": {"default": "MMSP Bridge", "zh-CN": "MMSP 协议桥"},
-  "version": "1.1.0",
-  "publisher": "local",
-  "repository": "https://github.com/jieapi/AiCode",
-  "description": {"default": "Local MMSP protocol bridge for AiCode. Node.js 22+ required. Locally built package; repository links to the host reference, not a published plugin release.", "zh-CN": "将 AiCode Chat Completions 转为 MMSP /stream，支持聊天、图片输入、工具调用及签名回放。需 Node.js 22+。本地构建包，repository 为宿主参考仓库，不是插件发布仓库。"},
+  "id": "adcc.mmsp-bridge",
+  "name": {
+    "default": "MMSP Bridge",
+    "zh-CN": "MMSP 协议桥"
+  },
+  "version": "1.1.1",
+  "publisher": "adcc",
+  "repository": "https://github.com/qq1316174657/mmsp-bridge",
+  "description": {
+    "default": "Local MMSP protocol bridge for AiCode: converts Chat Completions to MMSP /stream, with chat, image input, tool calls and signature replay. Node.js 22+ required.",
+    "zh-CN": "将 AiCode Chat Completions 转为 MMSP /stream，支持聊天、图片输入、工具调用及签名回放。需 Node.js 22+。"
+  },
   "license": "MIT",
   "icon": "cloud",
-  "engines": {"pluginApi": "^1.0.0"},
-  "runtime": {"type": "javascript", "entry": "dist/main.js", "resident": true},
+  "engines": {
+    "pluginApi": "^1.0.0"
+  },
+  "runtime": {
+    "type": "javascript",
+    "entry": "dist/main.js",
+    "resident": true
+  },
   "contributes": {
     "configPage": "dist/pages/config.html",
-    "uiEntries": [{"id": "settings", "title": {"default": "MMSP Bridge", "zh-CN": "MMSP 协议桥"}, "slot": "settings.ai", "page": "dist/pages/config.html", "icon": "cloud"}],
-    "tools": [{"id": "status", "title": "MMSP 桥状态", "description": "读取本机 MMSP 桥的运行状态，不返回密钥或对话。", "inputSchema": "schemas/empty.json", "handler": "ui.status"}],
+    "uiEntries": [
+      {
+        "id": "settings",
+        "title": {
+          "default": "MMSP Bridge",
+          "zh-CN": "MMSP 协议桥"
+        },
+        "slot": "settings.ai",
+        "page": "dist/pages/config.html",
+        "icon": "cloud"
+      }
+    ],
+    "tools": [
+      {
+        "id": "status",
+        "title": "MMSP 桥状态",
+        "description": "读取本机 MMSP 桥的运行状态，不返回密钥或对话。",
+        "inputSchema": "schemas/empty.json",
+        "handler": "ui.status"
+      }
+    ],
     "hooks": [
-      {"id": "boot", "event": "app.started", "handler": "hooks.boot"},
-      {"id": "enabled", "event": "plugin.enabled", "handler": "hooks.boot"},
-      {"id": "disabled", "event": "plugin.disabled", "handler": "hooks.stop"},
-      {"id": "uninstalled", "event": "plugin.uninstalled", "handler": "hooks.stop"},
-      {"id": "session", "event": "agent.http.before", "mode": "transform", "handler": "hooks.session"}
+      {
+        "id": "boot",
+        "event": "app.started",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "enabled",
+        "event": "plugin.enabled",
+        "handler": "hooks.boot"
+      },
+      {
+        "id": "disabled",
+        "event": "plugin.disabled",
+        "handler": "hooks.stop"
+      },
+      {
+        "id": "uninstalled",
+        "event": "plugin.uninstalled",
+        "handler": "hooks.stop"
+      },
+      {
+        "id": "session",
+        "event": "agent.http.before",
+        "mode": "transform",
+        "handler": "hooks.session"
+      }
     ]
   }
 }

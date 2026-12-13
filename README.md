@@ -10,7 +10,7 @@ aicode 的一个插件，在本机开个小桥，把 aicode 发的 Chat Completi
 
 ## 安装
 
-去 Releases 下 `local.mmsp-bridge_1.1.0.zip`，在 aicode 的插件里装上，再去设置页填上游地址和 Key。需要 Node.js 22 以上。
+去 Releases 下 `adcc.mmsp-bridge_1.1.1.zip`，在 aicode 的插件里装上，再去设置页填上游地址和 Key。需要 Node.js 22 以上。
 
 ## 构建
 
