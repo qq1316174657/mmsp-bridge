@@ -4,920 +4,742 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>MMSP 本机桥配置</title>
+  <title>MMSP 协议桥 · 服务设置</title>
   <link rel="stylesheet" href="/__aicode/theme.css">
   <style>
     :root {
       color-scheme: light dark;
-      font-family: "Aptos", "Segoe UI Variable", "Noto Sans CJK SC", sans-serif;
-      font-size: calc(15px * var(--aicode-font-scale, 1));
-      color: var(--aicode-on-surface);
-      background: var(--aicode-bg);
-      font-synthesis: none;
-      text-rendering: optimizeLegibility;
-      -webkit-font-smoothing: antialiased;
-      --page-gutter: clamp(16px, 4vw, 30px);
-      --line: color-mix(in srgb, var(--aicode-on-surface) 14%, transparent);
-      --muted: color-mix(in srgb, var(--aicode-on-surface) 68%, transparent);
-      --soft-primary: color-mix(in srgb, var(--aicode-primary) 10%, var(--aicode-surface));
+      font: calc(15px * var(--aicode-font-scale, 1))/1.55 var(--aicode-font-sans, "PingFang SC", "Microsoft YaHei", sans-serif);
+      --paper: var(--aicode-surface, Canvas);
+      --bg: var(--aicode-bg, Canvas);
+      --ink: var(--aicode-on-surface, CanvasText);
+      --brand: var(--aicode-primary, #3366bf);
+      --ok: color-mix(in srgb, var(--aicode-success, #258c6b) 74%, var(--ink));
+      --bad: color-mix(in srgb, var(--aicode-error, #c03c3c) 78%, var(--ink));
+      --accent: color-mix(in srgb, var(--brand) 75%, var(--ink));
+      --soft: color-mix(in srgb, var(--brand) 8%, var(--paper));
+      --line: color-mix(in srgb, var(--ink) 16%, var(--paper));
+      --sub: color-mix(in srgb, var(--ink) 74%, var(--paper));
+      --space: clamp(14px, 4.6vw, 26px);
+      color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased;
     }
-
-    *, *::before, *::after { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; min-width: 0; }
     [hidden] { display: none !important; }
-    body { min-width: 320px; margin: 0; background: var(--aicode-bg); }
-    button, input, select { font: inherit; }
-    button { color: inherit; }
-    .page { width: 100%; max-width: 900px; margin: 0 auto; padding: calc(16px + env(safe-area-inset-top, 0px)) var(--page-gutter) calc(40px + env(safe-area-inset-bottom, 0px)); }
-    .masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 4px 0 16px; border-bottom: 1px solid var(--line); }
-    .eyebrow { margin: 0 0 6px; color: var(--aicode-primary); font-size: .7rem; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
-    h1 { margin: 0; font-size: clamp(1.28rem, 4.2vw, 1.85rem); font-weight: 720; letter-spacing: -.03em; line-height: 1.22; }
-    .intro { max-width: 570px; margin: 10px 0 0; color: var(--muted); font-size: .92rem; line-height: 1.6; }
-    .status-pill { display: inline-flex; flex: none; align-items: center; gap: 9px; min-height: 36px; margin-top: 8px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--aicode-surface); font-size: .82rem; font-weight: 650; }
-    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--aicode-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-warning) 16%, transparent); }
-    .status-pill[data-running="true"] .status-dot { background: var(--aicode-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-success) 16%, transparent); }
-    .status-pill[data-running="error"] .status-dot { background: var(--aicode-error); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-error) 16%, transparent); }
-    .layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(250px, .85fr); align-items: start; gap: 18px; padding-top: 20px; }
-    .main-column, .side-column { display: grid; gap: 18px; min-width: 0; }
-    .panel { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--aicode-surface); box-shadow: 0 8px 28px color-mix(in srgb, var(--aicode-on-surface) 4%, transparent); }
-    .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
-    .panel-heading h2 { margin: 0; font-size: 1rem; font-weight: 720; letter-spacing: -.01em; }
-    .panel-heading p { margin: 5px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.5; }
-    .section-index { display: grid; flex: none; place-items: center; width: 29px; height: 29px; border: 1px solid color-mix(in srgb, var(--aicode-primary) 30%, var(--line)); border-radius: 9px; background: var(--soft-primary); color: var(--aicode-primary); font-size: .72rem; font-weight: 760; }
-    .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 14px; }
-    .field { display: grid; align-content: start; gap: 7px; min-width: 0; }
-    .field-wide { grid-column: 1 / -1; }
-    .field-label { color: var(--aicode-on-surface); font-size: .81rem; font-weight: 660; }
-    .field-hint { margin: -2px 0 0; color: var(--muted); font-size: .72rem; line-height: 1.45; }
-    .control { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; outline: none; background: color-mix(in srgb, var(--aicode-bg) 60%, var(--aicode-surface)); color: var(--aicode-on-surface); transition: border-color .16s ease, box-shadow .16s ease, opacity .16s ease; }
-    .control:hover:not(:disabled) { border-color: color-mix(in srgb, var(--aicode-primary) 42%, var(--line)); }
-    .control:focus-visible { border-color: var(--aicode-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--aicode-primary) 20%, transparent); }
-    .control:disabled { opacity: .58; }
-    input[type="number"] { appearance: textfield; }
-    input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; }
-    .check-row { display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--aicode-bg) 60%, var(--aicode-surface)); }
-    .check-row input { width: 18px; height: 18px; margin: 0; accent-color: var(--aicode-primary); }
-    .check-row input:focus-visible { outline: 3px solid color-mix(in srgb, var(--aicode-primary) 32%, transparent); outline-offset: 2px; }
-    .check-copy { display: grid; gap: 2px; }
-    .check-copy strong { font-size: .81rem; font-weight: 650; }
-    .check-copy span { color: var(--muted); font-size: .71rem; line-height: 1.35; }
-    .form-actions, .action-row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 17px; }
-    .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 14px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); color: var(--aicode-on-surface); font-size: .82rem; font-weight: 660; cursor: pointer; transition: transform .16s ease, border-color .16s ease, background .16s ease, opacity .16s ease; }
-    .button:hover:not(:disabled) { transform: translateY(-1px); border-color: color-mix(in srgb, var(--aicode-primary) 50%, var(--line)); }
-    .button:active:not(:disabled) { transform: translateY(0); }
-    .button:focus-visible { outline: 3px solid color-mix(in srgb, var(--aicode-primary) 34%, transparent); outline-offset: 2px; }
-    .button:disabled { opacity: .58; cursor: progress; }
-    .button-primary { border-color: color-mix(in srgb, var(--aicode-primary) 65%, var(--line)); background: color-mix(in srgb, var(--aicode-primary) 14%, var(--aicode-surface)); color: var(--aicode-primary); }
-    .button-primary:hover:not(:disabled) { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 21%, var(--aicode-surface)); }
-    .button-label { white-space: nowrap; }
-    .spinner { display: none; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; }
-    [aria-busy="true"] .spinner { display: inline-block; animation: spin .7s linear infinite; }
+    body { margin: 0; overflow-wrap: anywhere; }
+    main { max-width: 740px; margin: auto; padding: calc(16px + env(safe-area-inset-top)) clamp(10px, 3.6vw, 22px) calc(42px + env(safe-area-inset-bottom)); }
+    h1,h2,p,ul,ol { margin: 0; }
+    h1 { font-size: 1.38rem; line-height: 1.35; letter-spacing: -.03em; }
+    h2, summary { font-size: 1.04rem; font-weight: 690; }
+    code, .mono { font: .93rem/1.55 ui-monospace, monospace; }
+    .row, .buttons, .group, .brand, .line { display:flex; align-items:center; gap: 9px; }
+    .row, .line { justify-content: space-between; flex-wrap: wrap; }
+    .group { gap: 7px; }
+    .buttons { flex-wrap: wrap; }
+    .buttons > button { flex: 1 1 auto; }
+    .hint, small { color: var(--sub); font-size: .87rem; line-height: 1.55; }
+    button, input, select { font: inherit; color: inherit; }
+    button, summary, input[type=checkbox] { cursor: pointer; touch-action: manipulation; }
+    button { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: var(--paper); font-size: .92rem; font-weight: 620; padding: 8px 13px; border-radius: 11px; transition: background .14s ease, transform .14s ease; }
+    button.plain { background: transparent; border-color: transparent; color: var(--accent); padding: 6px 4px; }
+    .primary { background: var(--accent); color: var(--paper); border-color: transparent; min-height: 49px; font-size: 1rem; font-weight: 690; }
+    button.negative, .error { color: var(--bad); }
+    .secondary { background: var(--soft); color: var(--accent); border-color: transparent; }
+    button:disabled, input:disabled, select:disabled { opacity: .54; cursor: default; }
+    button[aria-busy=true] { opacity: 1; }
+    button[aria-busy=true]::before { content:''; width: 14px; height: 14px; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    .notice { min-height: 1.35em; margin: 12px 0 0; color: var(--muted); font-size: .78rem; line-height: 1.45; }
-    .notice[data-kind="error"] { color: var(--aicode-error); }
-    .notice[data-kind="success"] { color: var(--aicode-success); }
-    .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 15px; }
-    .metric { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); }
-    .metric-label { display: block; color: var(--muted); font-size: .7rem; }
-    .metric-value { display: block; overflow: hidden; margin-top: 5px; font-size: 1.15rem; font-variant-numeric: tabular-nums; font-weight: 730; text-overflow: ellipsis; white-space: nowrap; }
-    .endpoint-label { display: block; margin-top: 15px; color: var(--muted); font-size: .72rem; }
-    .endpoint { display: block; overflow-wrap: anywhere; margin-top: 5px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--aicode-bg) 55%, var(--aicode-surface)); font-family: ui-monospace, "Cascadia Code", monospace; font-size: .76rem; line-height: 1.45; }
-    .runtime-error { margin: 12px 0 0; color: var(--aicode-error); font-size: .75rem; line-height: 1.45; }
-    .runtime-error[hidden] { display: none; }
-    .step-list { display: grid; gap: 13px; margin: 0; padding: 0; list-style: none; counter-reset: setup-step; }
-    .step-list li { display: grid; grid-template-columns: 27px minmax(0, 1fr); align-items: start; gap: 10px; color: var(--muted); font-size: .78rem; line-height: 1.5; counter-increment: setup-step; }
-    .step-list li::before { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid var(--line); border-radius: 8px; color: var(--aicode-primary); content: counter(setup-step, decimal-leading-zero); font-size: .64rem; font-weight: 760; }
-    .step-list strong { color: var(--aicode-on-surface); font-weight: 680; }
-    .step-list code, .endpoint-note code { padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--aicode-primary) 10%, var(--aicode-surface)); color: var(--aicode-on-surface); font-family: ui-monospace, "Cascadia Code", monospace; font-size: .92em; }
-    .model-list { display: grid; gap: 8px; margin: 13px 0 0; padding: 0; list-style: none; }
-    .model-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 11px; }
-    .model-copy { display: grid; min-width: 0; gap: 3px; }
-    .model-id { overflow-wrap: anywhere; font-family: ui-monospace, "Cascadia Code", monospace; font-size: .76rem; font-weight: 650; }
-    .model-meta { color: var(--muted); font-size: .68rem; }
-    .model-copy-button { flex: none; min-height: 34px; padding: 0 10px; font-size: .72rem; }
-    .empty-state { margin: 13px 0 0; color: var(--muted); font-size: .77rem; line-height: 1.5; }
-    .endpoint-note { margin: 12px 0 0; color: var(--muted); font-size: .73rem; line-height: 1.55; }
-    .footer-note { margin: 0; padding: 0 2px; color: var(--muted); font-size: .72rem; line-height: 1.55; }
-    .upstreams-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-    .upstream-tab { min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: .77rem; }
-    .upstream-tab[data-active="true"] { border-color: var(--aicode-primary); background: color-mix(in srgb, var(--aicode-primary) 16%, var(--aicode-surface)); color: var(--aicode-primary); font-weight: 720; }
-    .tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .55; }
-    .upstream-tab[data-state="configured"] .tab-dot { background: var(--aicode-warning); opacity: 1; }
-    .upstream-tab[data-state="running"] .tab-dot { background: var(--aicode-success); opacity: 1; }
-    .quick-bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
-    .quick-step { display: flex; align-items: center; gap: 8px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--aicode-surface); transition: border-color .16s ease, background .16s ease; min-width: 0; }
-    .quick-step[data-done="true"] { border-color: color-mix(in srgb, var(--aicode-success) 45%, var(--line)); background: color-mix(in srgb, var(--aicode-success) 8%, var(--aicode-surface)); }
-    .quick-num { display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--soft-primary); color: var(--aicode-primary); font-size: .7rem; font-weight: 760; }
-    .quick-step[data-done="true"] .quick-num { background: color-mix(in srgb, var(--aicode-success) 20%, var(--aicode-surface)); color: var(--aicode-success); }
-    .quick-text { display: grid; min-width: 0; gap: 2px; }
-    .quick-text strong { font-size: .78rem; font-weight: 680; line-height: 1.3; word-break: keep-all; }
-    .quick-text span { color: var(--muted); font-size: .68rem; line-height: 1.35; }
-    .input-group { display: flex; align-items: stretch; gap: 8px; }
-    .input-group .control { flex: 1 1 auto; }
-    .icon-toggle { flex: none; min-height: 44px; padding: 0 12px; font-size: .76rem; }
-    .key-badge { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--aicode-on-surface) 8%, transparent); color: var(--muted); font-size: .68rem; font-weight: 640; vertical-align: middle; }
-    .key-badge[data-ready="true"] { background: color-mix(in srgb, var(--aicode-success) 15%, transparent); color: var(--aicode-success); }
-    .advanced-box { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 13px; background: color-mix(in srgb, var(--aicode-bg) 42%, var(--aicode-surface)); overflow: hidden; }
-    .advanced-summary { display: flex; align-items: center; justify-content: space-between; padding: 11px 14px; cursor: pointer; user-select: none; font-size: .8rem; font-weight: 660; color: var(--aicode-on-surface); list-style: none; }
-    .advanced-summary::-webkit-details-marker { display: none; }
-    .advanced-summary span { color: var(--muted); font-size: .72rem; font-weight: 500; }
-    .advanced-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 4px 14px 14px; border-top: 1px solid var(--line); }
-    .copy-card { display: grid; gap: 10px; margin-top: 14px; padding: 13px; border: 1px solid color-mix(in srgb, var(--aicode-primary) 26%, var(--line)); border-radius: 13px; background: color-mix(in srgb, var(--aicode-primary) 5%, var(--aicode-surface)); }
-    .copy-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
-    .copy-meta { display: grid; min-width: 0; gap: 3px; }
-    .copy-meta .endpoint-label { margin-top: 0; }
-    .copy-meta .endpoint { margin-top: 0; padding: 6px 9px; }
-    .search-row { display: flex; align-items: center; gap: 9px; margin-top: 12px; }
-    .search-row .control { min-height: 38px; padding: 7px 11px; font-size: .79rem; }
-
-    @media (max-width: 700px) {
-      .layout { grid-template-columns: minmax(0, 1fr); }
-      .side-column { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-      .setup-panel { grid-row: span 2; }
+    @media (hover:hover) { button:not(:disabled):hover { box-shadow: inset 0 0 0 1px currentColor; } }
+    button:active:not(:disabled) { transform: scale(.98); }
+    :focus-visible { outline: 3px solid color-mix(in srgb, var(--brand) 50%, transparent); outline-offset: 2px; }
+    [id] { scroll-margin-top: 16px; }
+    .brand svg { width: 34px; height: 34px; color: var(--accent); flex: none; }
+    .version { font-size: .8rem; color: var(--sub); font-variant-numeric: tabular-nums; }
+    header { padding: 0 3px 12px; }
+    .summary { background: var(--paper); border: 1px solid var(--line); border-radius: 18px; padding: var(--space); }
+    .state { display: flex; align-items: center; gap: 9px; font-size: 1.16rem; font-weight: 700; }
+    .state::before { content:''; flex:none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent); }
+    [data-running=true] { color: var(--ok); }
+    [data-running=error] { color: var(--bad); }
+    #nextStep { margin-top: 5px; }
+    nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin: 13px -5px -7px; }
+    nav button { position:relative; display: grid; justify-items: center; background: transparent; border: 0; padding: 4px 0; font-size: .88rem; line-height: 1.4; color: var(--sub); }
+    nav button:not(:last-child)::after, nav button:not(:first-child)::before { content:''; position:absolute; top: 18px; width: calc(50% - 21px); border-top: 2px solid var(--line); }
+    nav button::before { left: 0; }
+    nav button::after { right: 0; }
+    nav button[data-done=true]::after, nav button[data-done=true] + button::before { border-color: var(--ok); }
+    nav span { border-radius: 50%; height: 28px; width: 28px; display:grid; place-items:center; background: var(--soft); color:var(--sub); font-weight: 700; font-size: .88rem; }
+    nav button[aria-current=step] { color:var(--accent); }
+    nav button[aria-current=step] span { color:var(--paper); background: var(--accent); }
+    nav button[data-done=true] span { color:var(--ok); background:color-mix(in srgb,var(--ok) 13%,var(--paper)); }
+    .panel { border: 1px solid var(--line); border-radius: 16px; margin-top: 13px; background: var(--paper); }
+    summary { list-style:none; padding: 14px var(--space); min-height: 50px; display:flex; gap: 9px; align-items:center; }
+    summary::-webkit-details-marker { display:none; }
+    summary::after { content:''; margin: 0 3px 4px auto; width: 9px; height: 9px; border-right: 2px solid var(--sub); border-bottom: 2px solid var(--sub); transform: rotate(45deg); flex: none; }
+    [open] > summary::after { transform: rotate(225deg); margin-bottom: -4px; }
+    .body { padding: 0 var(--space) var(--space); display: grid; gap: 15px; }
+    .stack, .field { display: grid; gap: 6px; }
+    .field > label, .label { font-size: .95rem; font-weight: 650; }
+    input:not([type=checkbox]), select { border-radius: 11px; padding: 10px 11px; width: 100%; min-height: 46px; border: 1px solid color-mix(in srgb, var(--ink) 25%, var(--paper)); background: color-mix(in srgb, var(--bg) 60%, var(--paper)); }
+    input::placeholder { color:var(--sub); opacity: .9; }
+    input[aria-invalid=true] { border-color: var(--bad); }
+    input[type=checkbox] { width: 19px; height: 19px; accent-color:var(--accent); flex:none; margin:0; }
+    .check { min-height: 44px; display:flex; align-items:center; gap: 10px; font-size: .93rem; }
+    .group button { flex:none; padding: 6px 11px; }
+    .group input { flex:1; }
+    .tag { font-size:.82rem; font-weight: 550; color: var(--sub); }
+    .tag[data-ready=true] { color: var(--ok); }
+    .inner { border-top: 1px solid var(--line); }
+    .inner > summary { padding: 11px 2px; font-size: .92rem; font-weight: 600; color: var(--sub); }
+    .inner > .stack { gap: 12px; padding-bottom: 12px; }
+    .cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 190px),1fr)); gap: 13px; }
+    .list { list-style:none; padding:0; }
+    .list > li, .copy { display:flex; gap: 8px; flex-wrap:wrap; align-items:center; justify-content:space-between; padding: 11px 0; border-top:1px solid var(--line); }
+    .list > li > :first-child, .copy > div { flex: 1 1 172px; }
+    .copy button,.list button { margin-left:auto; }
+    .copy code { display:block; margin-top:3px; }
+    .copy + .copy { border-bottom: 1px solid var(--line); }
+    .keymark { font-size:1.1rem; letter-spacing: .14em; color: var(--sub); }
+    ol { padding-left: 1.4em; display:grid; gap: 10px; font-size:.93rem; }
+    ol li::marker { color:var(--accent); font-weight: 700; }
+    .note { border-radius: 11px; background:var(--soft); padding: 12px 14px; font-size: .92rem; }
+    #feedback { margin: 12px 0 0; }
+    #feedback[data-kind=error], #removeBox { background: color-mix(in srgb, var(--bad) 8%, var(--paper)); }
+    #feedback[data-kind=error] #notice { color: var(--bad); }
+    #feedback[data-kind=success] { background: color-mix(in srgb, var(--ok) 10%, var(--paper)); color: var(--ok); }
+    #detailText { white-space: pre-wrap; font-size: .84rem; color: var(--sub); }
+    #diagnostics { margin-top: 7px; }
+    .chipbar { display: flex; flex-wrap: wrap; gap: 7px; }
+    .chipbar button { justify-content: flex-start; text-align:left; max-width: 100%; flex-wrap:wrap; }
+    .chipbar [aria-pressed=true] { background:var(--soft); border-color:var(--accent); color:var(--accent); }
+    .chipbar small { font-size: .82rem; }
+    .model-copy { display:grid; gap: 3px; }
+    .stat { font-size:1.23rem; font-variant-numeric:tabular-nums; }
+    .line { padding: 9px 0; border-bottom: 1px solid var(--line); font-size: .93rem; }
+    .line > span:last-child { font-weight: 620; }
+    #copyHelp { margin: 10px 0 13px; }
+    #accessHint, #testedModel:not(:empty), #runtimeError:not(:empty), #diagnostics + p { margin-top: 8px; }
+    .copy-status { color:var(--ok); font-size: .9rem; }
+    .copy-status:empty, #runtimeError:empty { display:none; }
+    footer { padding: 18px 6px; text-align:center; }
+    @media (max-width: 360px) {
+      .group button { padding: 6px 9px; }
+      .brand { gap:6px; }
+      .brand svg { width:28px; }
+      h1 { font-size:1.18rem; }
     }
-    @media (max-width: 480px) {
-      .page { padding-top: calc(16px + env(safe-area-inset-top, 0px)); }
-      .masthead { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0 14px; }
-      .masthead .intro { display: none; }
-      .status-pill { margin-top: 0; }
-      .quick-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 12px; }
-      .quick-step { justify-content: center; padding: 9px 6px; gap: 6px; }
-      .quick-text strong { font-size: .76rem; text-align: center; }
-      .quick-text span { display: none; }
-      .layout { gap: 13px; padding-top: 13px; }
-      .main-column, .side-column { gap: 13px; }
-      .side-column { grid-template-columns: minmax(0, 1fr); }
-      .setup-panel { grid-row: auto; }
-      .panel { padding: 15px; border-radius: 15px; }
-      .fields { grid-template-columns: 1.35fr .85fr; gap: 12px 10px; }
-      .advanced-body { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-      .field-wide { grid-column: 1 / -1; }
-      .form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-      .form-actions #saveAndStartButton { grid-column: 1 / -1; }
-      .action-row .button { flex: 1 1 auto; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
-    }
+    @media (prefers-reduced-motion:reduce) { *,*::before { animation:none !important; transition:none !important; } }
   </style>
 </head>
 <body>
-  <main class="page">
-    <header class="masthead">
-      <div>
-        <p class="eyebrow">LOCAL GATEWAY / MMSP</p>
-        <h1>本机桥配置</h1>
-        <p class="intro">MMSP 协议桥 1.1.2（通用多上游版）· 支持同时配置多个 MMSP 上游 URL 与独立本地端口，内置一键测试连接。</p>
+  <main>
+    <header class="row">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 26h30M7 30V10m22 20V10M3 14c8 0 7 6 15 6s7-6 15-6M13 20v6m10-6v6"/><circle cx="7" cy="7" r="2.3"/><circle cx="29" cy="7" r="2.3"/></svg>
+        <h1>MMSP 协议桥</h1><span class="version">1.2.0</span>
       </div>
-      <div id="runningPill" class="status-pill" data-running="false" role="status" aria-live="polite">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="runningLabel">正在读取状态</span>
-      </div>
+      <button type="button" class="plain" id="refreshButton" data-action="refresh">刷新状态</button>
     </header>
-
-    <section class="quick-bar" aria-label="三步快速接入向导">
-      <div class="quick-step" id="step1Card" data-done="false">
-        <span class="quick-num">1</span>
-        <div class="quick-text">
-          <strong>配上游</strong>
-          <span id="step1Desc">填 URL 与密钥</span>
-        </div>
-      </div>
-      <div class="quick-step" id="step2Card" data-done="false">
-        <span class="quick-num">2</span>
-        <div class="quick-text">
-          <strong>启动桥</strong>
-          <span id="step2Desc">保存并启动本机桥</span>
-        </div>
-      </div>
-      <div class="quick-step" id="step3Card" data-done="false">
-        <span class="quick-num">3</span>
-        <div class="quick-text">
-          <strong>填供应商</strong>
-          <span id="step3Desc">复制 URL 与密钥</span>
-        </div>
-      </div>
+    <section class="summary" aria-label="连接进度">
+      <div class="row"><div class="state" id="runningPill" role="status"><span id="runningLabel">正在读取状态</span></div><span class="tag" id="serviceLabel"></span></div>
+      <p class="hint" id="nextStep"></p>
+      <nav aria-label="接入步骤">
+        <button type="button" id="step1Card"><span id="num1">1</span>填信息</button>
+        <button type="button" id="step2Card"><span id="num2">2</span>连接</button>
+        <button type="button" id="step3Card"><span id="num3">3</span>接入</button>
+      </nav>
     </section>
-
-    <div class="layout">
-      <div class="main-column">
-        <section class="panel" aria-labelledby="configHeading">
-          <div class="panel-heading">
-            <div>
-              <h2 id="configHeading">上游站点配置</h2>
-              <p>支持添加多个 MMSP 上游站点（各自分配独立本机端口），点击标签即可切换编辑。</p>
-            </div>
-            <span class="section-index" aria-hidden="true">01</span>
-          </div>
-          <div class="upstreams-bar" aria-label="上游端点列表">
-            <div id="upstreamTabs" style="display:flex;flex-wrap:wrap;gap:8px;flex:1 1 auto"></div>
-            <button class="button upstream-tab" id="addUpstreamButton" type="button" data-action="add-upstream">+ 新增上游 URL</button>
-            <button class="button upstream-tab" id="removeUpstreamButton" type="button" data-action="remove-upstream" hidden>删除当前上游</button>
-          </div>
-          <form id="configForm" novalidate>
-            <div class="fields">
-              <div class="field">
-                <label class="field-label" for="nameInput">站点备注名称</label>
-                <input class="control" id="nameInput" name="name" type="text" maxlength="60" value="默认上游" placeholder="例如：主力 MMSP 站 / 备用站">
-              </div>
-              <div class="field">
-                <label class="field-label" for="portInput">本机监听端口</label>
-                <input class="control" id="portInput" name="port" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="8791">
-              </div>
-              <div class="field field-wide">
-                <label class="field-label" for="upstreamInput">MMSP 上游 Base URL</label>
-                <input class="control" id="upstreamInput" name="upstream" type="url" inputmode="url" autocomplete="url" spellcheck="false" value="https://mmsp.example.com/api/v1" placeholder="https://mmsp.example.com/api/v1" aria-describedby="upstreamHint">
-                <p class="field-hint" id="upstreamHint">填写以 <code>/api/v1</code> 或 <code>/v1</code> 结尾的 MMSP 服务根地址（远端需 HTTPS），不要带 <code>/stream</code> 后缀。</p>
-              </div>
-              <div class="field field-wide">
-                <label class="field-label" for="apiKeyInput">上游 MMSP API Key <span id="keyStatusBadge" class="key-badge" data-ready="false">待配置</span></label>
-                <div class="input-group">
-                  <input class="control" id="apiKeyInput" name="apiKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入新密钥；留空保存则保留已有密钥" aria-describedby="apiKeyHint">
-                  <button class="button icon-toggle" id="toggleKeyButton" type="button" aria-label="显示或隐藏输入的密钥">显示</button>
-                </div>
-                <p class="field-hint" id="apiKeyHint">用于请求该 MMSP 上游服务端。保存后输入框会自动清空并加密存储，不会明文回显。</p>
-              </div>
-              <details class="advanced-box">
-                <summary class="advanced-summary">
-                  <strong>高级参数与启动设置</strong>
-                  <span>默认已调优，一般无需修改 ▾</span>
-                </summary>
-                <div class="advanced-body">
-                  <div class="field">
-                    <label class="field-label" for="timeoutInput">上游超时（毫秒）</label>
-                    <input class="control" id="timeoutInput" name="timeoutMs" type="number" inputmode="numeric" min="10000" max="600000" step="1000" value="180000">
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="maxTokensInput">最大输出 Token 上限</label>
-                    <input class="control" id="maxTokensInput" name="maxTokensCap" type="number" inputmode="numeric" min="0" max="1000000" step="1" value="8192">
-                    <p class="field-hint">设为 0 表示不限制。</p>
-                  </div>
-                  <div class="field field-wide">
-                    <label class="field-label" for="temperatureInput">Temperature 参数策略</label>
-                    <select class="control" id="temperatureInput" name="temperature">
-                      <option value="drop" selected>自动丢弃（推荐，兼容思考模型）</option>
-                      <option value="pass">原样透传到上游</option>
-                    </select>
-                  </div>
-                  <div class="field field-wide">
-                    <label class="check-row" for="autoStartInput">
-                      <input id="autoStartInput" name="autoStart" type="checkbox" checked>
-                      <span class="check-copy"><strong>随 App / 插件启用自动启动本机桥</strong><span>关闭配置页不会中断正在运行的桥接服务。</span></span>
-                    </label>
-                  </div>
-                </div>
-              </details>
-            </div>
-            <div class="form-actions">
-              <button class="button button-primary" id="saveAndStartButton" type="button" data-action="save-start" aria-busy="false">
-                <span class="button-label">保存并启动桥</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-              <button class="button" id="saveButton" type="submit" data-action="save">
-                <span class="button-label">仅保存配置</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-              <button class="button" id="testButton" type="button" data-action="test" aria-busy="false">
-                <span class="button-label">测试当前上游</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-            </div>
-            <p id="notice" class="notice" role="status" aria-live="polite"></p>
-          </form>
-        </section>
-
-        <section class="panel" aria-labelledby="modelsHeading">
-          <div class="panel-heading">
-            <div>
-              <h2 id="modelsHeading">可用对话模型目录</h2>
-              <p>已自动过滤非对话模型（ASR/TTS/Embedding/生图）；可在供应商中直接「拉取模型」或在此复制 ID。</p>
-            </div>
-            <span class="section-index" aria-hidden="true">02</span>
-          </div>
-          <div class="search-row">
-            <button class="button" id="modelsButton" type="button" data-action="models" aria-busy="false">
-              <span class="button-label">刷新模型</span><span class="spinner" aria-hidden="true"></span>
-            </button>
-            <input class="control" id="modelSearchInput" type="search" placeholder="搜索过滤模型 ID…" aria-label="搜索过滤模型">
-          </div>
-          <p id="modelsState" class="empty-state" aria-live="polite">尚未加载模型目录（点击「测试当前上游」或「刷新模型」即可加载）。</p>
-          <ul id="modelList" class="model-list" aria-label="可用模型"></ul>
-        </section>
-      </div>
-
-      <aside class="side-column" aria-label="运行状态与设置指引">
-        <section class="panel" aria-labelledby="runtimeHeading">
-          <div class="panel-heading">
-            <div>
-              <h2 id="runtimeHeading">本机接入面板</h2>
-              <p id="configuredLabel" aria-live="polite">正在读取配置状态</p>
-            </div>
-            <span class="section-index" aria-hidden="true">03</span>
-          </div>
-          <div class="action-row" style="margin-top:0">
-            <button class="button button-primary" id="startButton" type="button" data-action="start" aria-busy="false">
-              <span class="button-label">启动桥</span><span class="spinner" aria-hidden="true"></span>
-            </button>
-            <button class="button" id="stopButton" type="button" data-action="stop" aria-busy="false">
-              <span class="button-label">停止桥</span><span class="spinner" aria-hidden="true"></span>
-            </button>
-            <button class="button" id="refreshButton" type="button" data-action="refresh" aria-busy="false">
-              <span class="button-label">刷新状态</span><span class="spinner" aria-hidden="true"></span>
-            </button>
-          </div>
-          <div class="metrics">
-            <div class="metric"><span class="metric-label">累计转发请求</span><strong id="requestsValue" class="metric-value">—</strong></div>
-            <div class="metric"><span class="metric-label">当前并发中</span><strong id="activeValue" class="metric-value">—</strong></div>
-          </div>
-          <div class="copy-card" aria-label="供应商填写信息">
-            <div class="copy-row">
-              <div class="copy-meta">
-                <span class="endpoint-label">① 供应商 Base URL（当前选中上游）</span>
-                <code id="localBaseUrl" class="endpoint">http://127.0.0.1:8791/v1</code>
-              </div>
-              <button class="button" id="copyUrlButton" type="button" data-action="copy-url" aria-busy="false">
-                <span class="button-label">复制 URL</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-            </div>
-            <div class="copy-row">
-              <div class="copy-meta">
-                <span class="endpoint-label">② 供应商 API Key（所有本地端口通用）</span>
-                <span style="font-size:.75rem;color:var(--muted)">本机桥专用鉴权密钥</span>
-              </div>
-              <button class="button button-primary" id="bindButton" type="button" data-action="bind" aria-busy="false">
-                <span class="button-label">复制本机连接密钥</span><span class="spinner" aria-hidden="true"></span>
-              </button>
-            </div>
-          </div>
-          <p id="runtimeError" class="runtime-error" role="status" aria-live="polite" hidden>运行时报告了一条错误，请检查配置与上游连接。</p>
-        </section>
-
-        <section class="panel setup-panel" aria-labelledby="setupHeading">
-          <div class="panel-heading">
-            <div>
-              <h2 id="setupHeading">在 AiCode 中添加供应商</h2>
-              <p>只需照抄上方 ① 和 ② 两项即可。</p>
-            </div>
-            <span class="section-index" aria-hidden="true">04</span>
-          </div>
-          <ol class="step-list">
-            <li><span>在本页填入 MMSP 上游地址与密钥，点 <strong>「保存并启动桥」</strong>。</span></li>
-            <li><span>点上方 <strong>「复制 URL」</strong> 与 <strong>「复制本机连接密钥」</strong>。</span></li>
-            <li><span>前往「设置 → AI 供应商 → + 自定义供应商」，格式选 <strong>OpenAI</strong>。</span></li>
-            <li><span>粘贴 <strong>Base URL</strong> 与 <strong>API Key</strong>，确保关闭 <code>Responses API</code> 开关。</span></li>
-            <li><span>切换到供应商的「模型」标签页，点击 <strong>「拉取模型」</strong> 即可使用。</span></li>
-          </ol>
-          <p class="endpoint-note">多个 MMSP 上游各自对应不同本地端口（如 <code>8791</code>、<code>8792</code>），在「AI 供应商」中分别新建对应的 OpenAI 供应商即可同时使用。</p>
-        </section>
-        <p class="footer-note">运行环境需 Node.js 22+。支持流式/非流式对话、图片视觉输入、工具调用与思维签名回放。</p>
-      </aside>
+    <div id="feedback" class="note" hidden>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <button type="button" id="fixButton" class="plain" hidden></button>
+      <details id="errorDetails" class="inner" hidden><summary>查看错误详情</summary><p id="detailText"></p></details>
     </div>
+    <details id="services" class="panel" hidden>
+      <summary>管理服务 <span class="tag" id="serviceCount"></span></summary>
+      <div class="body">
+        <div class="chipbar" id="upstreamTabs" aria-label="选择服务"></div>
+        <div class="row">
+          <button type="button" id="addUpstreamButton" class="secondary" data-action="add">＋ 添加服务</button>
+          <button type="button" id="removeUpstreamButton" class="plain negative" data-action="remove">移除当前服务</button>
+        </div>
+        <div id="removeBox" class="note stack" hidden>
+          <p id="removeText"></p>
+          <div class="buttons"><button id="cancelRemove" type="button">取消</button><button id="confirmRemove" type="button" class="negative" data-action="confirm">确认移除</button></div>
+        </div>
+      </div>
+    </details>
+    <details class="panel" id="editor" open>
+      <summary><span id="editHeading">添加服务</span><span class="tag" id="editBadge"></span></summary>
+      <form id="configForm" class="body" novalidate>
+        <div class="field">
+          <label for="upstreamInput">服务地址 <small>Base URL</small></label>
+          <div class="group"><input id="upstreamInput" type="url" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="https://mmsp.example.com/api/v1" aria-describedby="urlHelp"><button type="button" data-action="paste-url" id="pasteUrl" class="secondary" aria-label="粘贴服务地址">粘贴</button></div>
+          <p id="urlHelp" class="hint">填写服务商提供的 MMSP 地址，保留完整路径。</p>
+          <button type="button" id="fixUrl" class="plain" hidden>移除末尾的接口路径</button>
+        </div>
+        <div class="field">
+          <div class="row"><label class="label" for="apiKeyInput">服务密钥 <small>API Key</small></label><span id="keyStatusBadge" class="tag"></span></div>
+          <div class="group">
+            <input id="apiKeyInput" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" placeholder="输入服务密钥" aria-describedby="keyHelp">
+            <button type="button" class="plain" id="toggleKeyButton" aria-pressed="false">显示</button>
+            <button type="button" class="secondary" data-action="paste-key" id="pasteKey" aria-label="粘贴服务密钥">粘贴</button>
+          </div>
+          <p class="hint" id="keyHelp">密钥加密保存，不会在这里回显。</p>
+        </div>
+        <details id="advanced" class="inner">
+          <summary>高级设置 <span class="tag">选填</span></summary>
+          <div class="stack">
+            <div class="field"><label for="nameInput">服务名称</label><input id="nameInput" type="text" maxlength="60" placeholder="留空使用服务域名"></div>
+            <div class="field">
+              <label for="portInput">本地端口</label>
+              <input id="portInput" type="number" inputmode="numeric" min="1024" max="65535" step="1" value="8791">
+              <label class="check"><input type="checkbox" checked id="autoPortInput">连接时如端口被占用，自动换一个</label>
+              <p class="hint" id="portHelp">手动填写范围 1024–65535。更换后请更新供应商里的本机地址。</p>
+            </div>
+            <div class="cols">
+              <div class="field"><label for="timeoutInput">请求超时（毫秒）</label><input type="number" inputmode="numeric" id="timeoutInput" min="10000" max="600000" value="180000"><p class="hint">推荐 180000，即 3 分钟。</p></div>
+              <div class="field"><label for="maxTokensInput">回答长度上限（Token）</label><input type="number" inputmode="numeric" id="maxTokensInput" min="0" max="1000000" value="8192"><p class="hint">推荐 8192，设为 0 不额外限长。</p></div>
+            </div>
+            <div class="field"><label for="temperatureInput">温度参数处理</label><select id="temperatureInput"><option value="drop">不发送（推荐）</option><option value="pass">按客户端设置发送</option></select><p class="hint">部分模型不支持调节回答的随机程度。</p></div>
+            <label class="check"><input type="checkbox" id="autoStartInput" checked>启用插件时自动启动所有服务</label>
+            <label class="check"><input type="checkbox" id="verifyInput" checked>连接前先发送一条测试消息</label>
+            <button type="button" id="resetDefaults">恢复推荐参数</button>
+          </div>
+        </details>
+        <div class="stack" id="connectArea">
+          <button id="saveAndStartButton" class="primary" type="submit" data-action="connect">保存并连接</button>
+          <p class="hint" id="costNote">会发送 1 条测试消息，消耗少量模型额度。</p>
+          <div class="row"><button id="saveButton" class="plain" type="button" data-action="save">仅保存，不启动</button><button type="button" id="discardButton" class="plain" hidden>放弃编辑</button></div>
+        </div>
+      </form>
+    </details>
+    <section id="access" class="panel summary" hidden>
+      <div class="row"><h2>接入 AiCode</h2><span class="tag" id="accessStatus"></span></div>
+      <p class="hint" id="accessHint"></p>
+      <div class="line"><span>供应商类型</span><span>OpenAI</span></div>
+      <div class="line"><span>Responses API</span><span>关闭</span></div>
+      <div class="copy">
+        <div><span class="label">本机地址</span> <small>Base URL</small><code id="localBaseUrl"></code></div>
+        <button type="button" id="copyUrlButton" data-action="url" class="secondary">复制地址</button>
+      </div>
+      <div class="copy">
+        <div><span class="label">AiCode 专用密钥</span> <small>API Key</small><p class="keymark" aria-label="密钥已隐藏">••••••••</p></div>
+        <button id="bindButton" type="button" data-action="bind" class="secondary">复制密钥</button>
+      </div>
+      <p class="hint" id="copyHelp" role="status">先粘贴地址，再回来复制密钥。这里不要用服务商的密钥。</p>
+      <details class="inner" id="howTo"><summary>查看接入步骤</summary>
+        <ol>
+          <li>打开 AiCode「设置 → AI 供应商」，新增一个 <b>OpenAI</b> 供应商。</li>
+          <li>复制上方本机地址，粘贴到 <b>Base URL</b>。不要填写服务商地址。</li>
+          <li>回到本页复制专用密钥，粘贴到供应商的 <b>API Key</b>。本插件各本地端口共用这把密钥。</li>
+          <li>关闭 <b>Responses API</b>，保存后拉取模型，选择一个对话模型发送消息。返回本页刷新状态查看转发结果。</li>
+        </ol>
+      </details>
+    </section>
+    <section id="runtime" class="panel summary" hidden>
+      <div class="row"><h2>运行与检查</h2><span id="configuredLabel" class="tag"></span></div>
+      <div class="line"><span>本机监听</span><span id="listenerState"></span></div>
+      <div class="line"><span>模型目录</span><span id="catalogState"></span></div>
+      <div class="line"><span>对话测试</span><span id="chatState"></span></div>
+      <p class="hint" id="testedModel"></p>
+      <div class="buttons" id="diagnostics">
+        <button type="button" data-action="start" id="startButton" class="secondary">启动本机服务</button>
+        <button type="button" data-action="test" id="testButton" class="secondary">检查连接</button>
+        <button type="button" data-action="stop" id="stopButton">停止服务</button>
+      </div>
+      <p class="hint">检查连接会读取模型目录并发送 1 条测试消息，按服务商规则计费。</p>
+      <p id="runtimeError" class="error" role="status"></p>
+    </section>
+    <details class="panel" id="catalog" hidden>
+      <summary>可用模型 <span class="tag" id="modelCount"></span></summary>
+      <div class="body">
+        <div class="group"><input type="search" id="modelSearchInput" aria-label="按模型 ID 搜索" placeholder="搜索模型 ID"><button type="button" id="modelsButton" data-action="models">刷新模型</button></div>
+        <p class="hint">点「测试」会向所选模型发送 1 条消息，按服务商规则计费。</p>
+        <p class="hint" id="modelsState" aria-live="polite"></p>
+        <p id="modelNotice" class="copy-status" role="status"></p>
+        <ul class="list" id="modelList" aria-label="对话模型"></ul>
+      </div>
+    </details>
+    <details class="panel" id="stats" hidden>
+      <summary>运行统计与诊断记录</summary>
+      <div class="body">
+        <div class="row"><div><small>收到请求</small><p class="stat" id="requestsValue"></p></div><div><small>处理中</small><p class="stat" id="activeValue"></p></div><div><small>对话已转发</small><p class="stat" id="successValue"></p></div></div>
+        <p class="hint">仅统计当前服务本次启动后的客户端请求。插件内部的检查不计入转发。</p>
+        <p class="label">本页最近的错误</p><ul class="list hint" id="logList"></ul>
+      </div>
+    </details>
+    <details class="panel" id="help">
+      <summary>第一次使用？从这里开始</summary>
+      <div class="body">
+        <ol>
+          <li>在支持 <b>MMSP 协议</b> 的服务商控制台查找服务地址与 API Key。普通的 OpenAI 接口地址不能直接替代。</li>
+          <li>把两项信息填到上方。地址不要带 <code>/models</code> 或 <code>/stream</code>；服务密钥只填在本页。</li>
+          <li>点「保存并连接」。检查通过后，按「接入 AiCode」卡片逐项复制。如果不想使用测试额度，可在高级设置关闭测试。</li>
+          <li>有多个账号？在「管理服务」中添加，每个服务使用独立端口。在 AiCode 分别创建供应商即可。</li>
+        </ol>
+        <p class="hint">关闭本页不影响转发。若进程中断，请重新打开页面并刷新状态；仍未恢复时在插件管理中停用后再启用。需要诊断时，在 AiCode 日志中搜索 local.mmsp-bridge。</p>
+      </div>
+    </details>
+    <footer class="hint">仅在本机监听 · 需要 Node.js 22 或更新版本</footer>
   </main>
-
   <script src="/__aicode/aicode.js"></script>
   <script>
     (() => {
       'use strict';
-
-      const DEFAULTS = Object.freeze({
-        upstream: 'https://mmsp.example.com/api/v1',
-        port: 8791,
-        autoStart: true,
-        timeoutMs: 180000,
-        maxTokensCap: 8192,
-        temperature: 'drop'
-      });
-      const SECRET_SLOT = 'mmsp-credentials';
-      const byId = (id) => document.getElementById(id);
-      const fields = {
-        name: byId('nameInput'),
-        upstream: byId('upstreamInput'),
-        apiKey: byId('apiKeyInput'),
-        port: byId('portInput'),
-        timeoutMs: byId('timeoutInput'),
-        maxTokensCap: byId('maxTokensInput'),
-        temperature: byId('temperatureInput'),
-        autoStart: byId('autoStartInput')
+      const $ = id => document.getElementById(id);
+      const text = (id, value) => { $(id).textContent = String(value); };
+      const show = (id, visible) => { $(id).hidden = !visible; };
+      const jump = id => $(id).scrollIntoView({ block: 'nearest' });
+      const button = (id, fn) => $(id).addEventListener('click', () => { if (!busy) fn(); });
+      const defaults = { port:8791, timeoutMs:180000, maxTokensCap:8192, temperature:'drop', enabled:true };
+      const inputs = ['upstreamInput','apiKeyInput','portInput','nameInput','timeoutInput','maxTokensInput','temperatureInput','autoStartInput','autoPortInput','verifyInput'];
+      const url = $('upstreamInput'), key = $('apiKeyInput'), port = $('portInput');
+      const catalogs = new Map(), logs = new Map();
+      const route = /\/(?:stream|models|responses|chat\/completions)\/*$/i;
+      let state, selected = 'default', busy = '', initialForm = '', fix = null;
+      let draft = null;
+      const current = () => state?.upstreams.find(e => e.id === selected);
+      const entries = () => state?.saved === false ? [] : state?.upstreams || [];
+      const saved = () => entries().find(e => e.id === selected);
+      const fingerprint = () => JSON.stringify(inputs.filter(id => id !== 'apiKeyInput').map(id => $(id).type === 'checkbox' ? $(id).checked : $(id).value));
+      const dirty = () => !!state && (!!key.value || fingerprint() !== initialForm);
+      const focusField = id => {
+        $('editor').open = true;
+        if (!['upstreamInput','apiKeyInput','connectArea'].includes(id)) $('advanced').open = true;
+        jump(id);
+        if (id !== 'connectArea') $(id).focus();
       };
-      const actionButtons = Array.from(document.querySelectorAll('[data-action]'));
-      let busyAction = '';
-      let formInitialized = false;
-      let sensitiveValue = '';
-      let upstreamsList = [{
-        id: 'default',
-        name: '默认上游',
-        upstream: DEFAULTS.upstream,
-        port: DEFAULTS.port,
-        enabled: true,
-        timeoutMs: DEFAULTS.timeoutMs,
-        maxTokensCap: DEFAULTS.maxTokensCap,
-        temperature: DEFAULTS.temperature
-      }];
-      let activeIndex = 0;
-      let latestStatus = null;
-      let loadedModels = [];
-
-      function displayError(error) {
-        let message = error && typeof error.message === 'string' ? error.message : '操作失败，请重试。';
-        for (const key of [fields.apiKey.value.trim(), sensitiveValue]) {
-          if (key) message = message.split(key).join('[已隐藏]');
-        }
-        message = message.replace(/ep_[A-Za-z0-9_-]{16,}/g, '[已隐藏]');
-        message = Array.from(message).map(char => char.charCodeAt(0) < 32 ? ' ' : char).join('').slice(0, 500);
-        const code = error && typeof error.code === 'string' && /^[A-Z_]{1,64}$/.test(error.code) ? `[${error.code}] ` : '';
-        return code + message;
+      function visibleKey(visible) {
+        key.type = visible ? 'text' : 'password';
+        text('toggleKeyButton', visible ? '隐藏' : '显示');
+        $('toggleKeyButton').setAttribute('aria-pressed',String(visible));
       }
-
-      function bridgeRequest(operation, timeoutMs = 45000) {
-        if (!window.aicode || typeof window.aicode.invoke !== 'function') {
-          return Promise.reject(new Error('AiCode 页面桥未就绪。请关闭配置页，停用再启用插件后重新打开。'));
+      function message(value = '', kind = '', detail = '') {
+        show('feedback', !!value);
+        $('feedback').dataset.kind = kind;
+        text('notice', value);
+        text('detailText', detail);
+        $('errorDetails').open = false;
+        show('errorDetails', !!detail);
+        show('fixButton', false);
+        fix = null;
+      }
+      function redact(value) {
+        let output = String(value || '');
+        if (key.value.trim()) output = output.split(key.value.trim()).join('[已隐藏]');
+        return output.replace(/Bearer\s+\S+|(?:api[_-]?key|authorization)\s*[:=]\s*\S+|(?:sk-|ep_)[\w-]{8,}/gi,'[已隐藏]').replace(/[\x00-\x1f]+/g,' ').slice(0, 500);
+      }
+      function explain(raw) {
+        const rules = [
+          [/PLUGIN_EXITED|stdout|PLUGIN_DISABLED|BRIDGE_CLOSED/i, '插件连接已中断。先刷新状态，未恢复时请停用再启用插件，然后重新打开本页。','refresh'],
+          [/HOST_TIMEOUT|PLUGIN_TIMEOUT|超时|timed out|TIMEOUT/i,'请求超时。请先刷新状态确认操作结果，不要连续提交。','refresh'],
+          [/BINARY_UNSUPPORTED|页面桥|AiCode bridge/i,'AiCode 页面连接未就绪，请确认已启用新版插件，再打开本页。','refresh'],
+          [/EADDRINUSE|port occupied|端口.*占用/i,'本地端口被占用。请开启自动换端口，再保存并连接。','port'],
+          [/本机连接密钥/,'本机密钥不匹配。请重新复制 AiCode 专用密钥，粘贴到供应商的 API Key。','access'],
+          [/\b401\b|unauthorized|服务密钥|credential/i,'服务密钥未通过验证，请从服务商处重新复制并填写。','key'],
+          [/\b403\b|forbidden/i,'没有访问权限。请确认账号和模型已获授权。'],
+          [/\b404\b|not found|Base URL|invalid JSON|Content-Type|Invalid MMSP model/i,'未找到有效的 MMSP 接口，请核对服务地址和完整路径。','url'],
+          [/\b429\b|Too many requests/i,'服务请求受限，请检查剩余额度或稍后再试。'],
+          [/\b504\b/,'服务响应超时，请稍后检查连接。'],
+          [/\b50[023]\b/,'服务商暂时无法正常响应，请稍后再试。'],
+          [/ECONNREFUSED|fetch failed|ENOTFOUND|ECONNRESET|EAI_AGAIN|CERT_HAS_EXPIRED/i,'无法连接到服务，请检查网络和服务地址。','url'],
+          [/no user-visible|没有返回正文/i,'模型没有返回正文。请检查回答长度上限，或在模型目录中选择其他模型测试。'],
+          [/配置已变更/,'服务配置已在别处更改。请保留需要的输入并重新打开页面。'],
+          [/disk full|写入失败/i,'无法写入设置，请检查可用空间和插件权限。'],
+          [/Responses API/i,'请在 AiCode 供应商中关闭 Responses API，使用 Chat Completions。','access']
+        ];
+        const found = rules.find(([pattern]) => pattern.test(raw));
+        const reason = found ? found[1] : /[\u4e00-\u9fff]/.test(raw) ? raw : '操作未完成，请查看错误详情后重试。';
+        const prefix = raw.includes('对话测试 ·') ? '模型目录已读取，对话测试失败。' : raw.includes('模型目录 ·') ? '模型目录读取失败。' : '';
+        return [prefix + reason, found?.[2]];
+      }
+      function failure(error, action) {
+        const detail = redact(`${error?.code ? '['+error.code+'] ' : ''}${error?.message || '操作失败，请重试。'}`);
+        let [reason, target] = explain(detail);
+        if (error?.field) { reason = error.message; target = error.field; }
+        if (action === 'refresh') {
+          text('runningLabel', '状态读取失败');
+          $('runningPill').dataset.running = 'error';
         }
+        if ((action === 'test' || action === 'models') && current()) {
+          current().verification = null;
+          current().lastError = detail;
+          renderStatus();
+        }
+        if (action === 'models') text('modelsState',reason);
+        if (action === 'connect' && saved() && /对话测试 ·|模型目录 ·|EADDRINUSE/.test(detail)) reason += ' 原配置未替换。';
+        message(reason,'error',error?.field ? '' : detail);
+        const remedies = {
+          url:['检查地址', () => focusField('upstreamInput')], key:['填写密钥', () => focusField('apiKeyInput')],
+          port:['调整端口', () => focusField('portInput')], refresh:['刷新状态', refresh], access:['查看接入设置', () => jump('access')]
+        };
+        const remedy = error?.field ? ['去修改', () => focusField(error.field)] : remedies[target];
+        if (remedy) { text('fixButton',remedy[0]); fix=remedy[1]; show('fixButton', true); }
+        const records = logs.get(selected) || [];
+        records.unshift(`${new Date().toLocaleTimeString()} · ${reason === detail ? '操作未完成' : reason}`);
+        logs.set(selected,records.slice(0,6));
+        renderLogs();
+        jump('feedback');
+      }
+      function bridgeRequest(operation, timeoutMs=15000) {
+        if (!window.aicode?.invoke) return Promise.reject(new Error('AiCode 页面桥未就绪。'));
         let timer;
-        const timeout = new Promise((_, reject) => {
-          timer = setTimeout(() => reject(Object.assign(new Error('插件请求超时。请停用再启用插件，然后刷新状态。'), { code: 'PLUGIN_TIMEOUT' })), timeoutMs);
+        const timeout = new Promise((_,reject) => {
+          timer=setTimeout(()=>reject(Object.assign(new Error('插件请求超时'),{code:'PLUGIN_TIMEOUT'})),timeoutMs);
         });
-        return Promise.race([Promise.resolve().then(operation), timeout]).finally(() => clearTimeout(timer));
+        return Promise.race([Promise.resolve().then(operation),timeout]).finally(()=>clearTimeout(timer));
       }
-
-      function invoke(handler, args = {}) {
-        const timeoutMs = handler === 'ui.status' ? 15000 : 45000;
-        return bridgeRequest(async () => {
-          try {
-            return await window.aicode.invoke(handler, args);
-          } catch (err) {
-            const msg = err && typeof err.message === 'string' ? err.message : '';
-            const code = err && typeof err.code === 'string' ? err.code : '';
-            if (code === 'PLUGIN_EXITED' || msg.includes('PLUGIN_EXITED') || msg.includes('stdout')) {
-              await Promise.resolve();
-              return await window.aicode.invoke(handler, args);
-            }
-            throw err;
-          }
-        }, timeoutMs);
+      async function invoke(handler,args={}) {
+        const send = () => bridgeRequest(() => window.aicode.invoke(handler,args),handler==='ui.status'?15000:60000);
+        try { return await send(); }
+        catch (error) {
+          if (!['ui.status','ui.models'].includes(handler) || !/PLUGIN_EXITED|stdout 已关闭/.test(`${error?.code} ${error?.message}`)) throw error;
+          return send();
+        }
       }
-
-      function normalizeBaseUrl(input) {
-        if (typeof input !== 'string') throw new TypeError('invalid-url');
-        const value = input.trim();
-        if (!/^https?:\/\//i.test(value) || /[?#\\]/.test(value)) throw new TypeError('invalid-url');
-        let parsed;
+      function lock(action) {
+        busy=action;
+        document.querySelectorAll('button,input,select').forEach(el => { el.disabled=!!action; });
+        document.querySelectorAll('[data-action]').forEach(el=>{
+          el.disabled=!!action;
+          el.setAttribute('aria-busy', String(!!action && el.dataset.action===action));
+        });
+        if (!action) {
+          $('refreshButton').disabled=false;
+          $('saveButton').disabled=$('saveAndStartButton').disabled=!state;
+        }
+      }
+      async function run(action, operation) {
+        if (busy) return;
+        message(); lock(action);
+        try { await operation(); }
+        catch (error) { failure(error,action); }
+        finally { lock(''); }
+      }
+      function serviceUrl(raw) {
+        const value=raw.trim();
+        if (!/^https?:\/\//i.test(value) || /[?#\\\s]/.test(value)) return '';
         try {
-          parsed = new URL(value);
-        } catch {
-          throw new TypeError('invalid-url');
+          const parsed=new URL(value);
+          if (parsed.username || parsed.password || !parsed.hostname || parsed.hostname==='mmsp.example.com') return '';
+          if (parsed.protocol==='http:' && !['127.0.0.1','localhost','[::1]'].includes(parsed.hostname)) return '';
+          if (route.test(parsed.pathname)) return '';
+          return parsed.origin+parsed.pathname.replace(/\/+$/,'');
+        } catch { return ''; }
+      }
+      function nextPort() {
+        const taken=new Set(entries().map(e=>e.port));
+        let result=defaults.port;
+        while (taken.has(result)) result++;
+        return result;
+      }
+      function invalid(field,message) { throw Object.assign(new Error(message),{field}); }
+      function number(id,min,max,title) {
+        const raw=$(id).value.trim();
+        const n=Number(raw);
+        if (!raw || !Number.isInteger(n) || n<min || n>max) invalid(id,`${title}请填写 ${min} 到 ${max} 之间的整数。`);
+        return n;
+      }
+      function checkInputs(strict=false) {
+        const address=serviceUrl(url.value);
+        const reuse=!!saved()?.configured && !!address && address===saved().upstream;
+        const badUrl=!address && (strict || !!url.value);
+        const hasRoute=route.test(url.value.trim());
+        const warning=hasRoute?'地址不应包含接口路径，请移除最后的接口名。':'请检查服务地址。远程服务须使用 HTTPS，不要带账号、查询参数或片段。';
+        text('urlHelp',badUrl?warning:'填写服务商提供的 MMSP 地址，保留完整路径。');
+        $('urlHelp').className=badUrl?'hint error':'hint';
+        show('fixUrl',hasRoute);
+        url.setAttribute('aria-invalid',String(badUrl));
+        const token=key.value.trim();
+        const badKey=token ? /[^\x21-\x7e]/.test(token) || token.length>8192 : !reuse && (strict || !!saved()?.configured);
+        const keyWarning=token?'服务密钥含空白、无效字符或长度超限，请检查。':'请填写与这个地址配套的服务密钥。';
+        key.setAttribute('aria-invalid',String(badKey));
+        text('keyHelp',badKey?keyWarning:reuse?'留空保留已保存的密钥；填写新密钥即可更换。':'密钥加密保存，不会在这里回显。');
+        $('keyHelp').className=badKey?'hint error':'hint';
+        $('keyStatusBadge').dataset.ready=String(reuse && !token);
+        text('keyStatusBadge',token?'待保存':reuse?'已加密保存':'');
+        const duplicate=entries().some(e=>e.id!==selected && e.port===Number(port.value));
+        if (strict && duplicate && $('autoPortInput').checked) { port.value=String(nextPort());return checkInputs(true); }
+        text('portHelp',duplicate?'本地端口已被其他服务使用。':'端口范围 1024–65535。更换后请更新供应商里的本机地址。');
+        $('portHelp').className=duplicate?'hint error':'hint';
+        port.setAttribute('aria-invalid',String(duplicate));
+        show('discardButton',!!draft || dirty());
+        text('editBadge',dirty()?'尚未保存':saved()?.configured?'已配置':'');
+        const verify=$('verifyInput').checked;
+        text('costNote',verify?'先发送 1 条测试消息，按服务商规则计费。收到回复后保存并启动。':'只启动本机服务，不发送测试消息。');
+        text('saveAndStartButton',verify?'保存并连接':'保存并启动本机服务');
+        if (strict) {
+          if (!address) invalid('upstreamInput',warning);
+          if (badKey) invalid('apiKeyInput',keyWarning);
+          if (duplicate) invalid('portInput','本地端口已被其他服务使用，请换一个端口。');
         }
-        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new TypeError('invalid-url');
-        if (parsed.username || parsed.password || !parsed.hostname) throw new TypeError('invalid-url');
-        const hostname = parsed.hostname.toLowerCase();
-        const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-        if (parsed.protocol === 'http:' && !localHosts.has(hostname)) throw new TypeError('invalid-url');
-        const path = parsed.pathname.replace(/\/+$/, '');
-        if (/\/(?:stream|models|responses|chat\/completions)$/i.test(path)) throw new TypeError('invalid-url');
-        return `${parsed.origin}${path}`;
+        return address;
       }
-
-      function integerValue(input, minimum, maximum) {
-        if (typeof input.value !== 'string' || input.value.trim() === '') throw new RangeError('invalid-number');
-        const value = Number(input.value);
-        if (!Number.isInteger(value) || value < minimum || value > maximum) throw new RangeError('invalid-number');
-        return value;
+      function settingsOf(entry) {
+        const { id,name,upstream,port,enabled,timeoutMs,maxTokensCap,temperature }=entry;
+        return {id,name,upstream,port,enabled,timeoutMs,maxTokensCap,temperature};
       }
-
-      function collectSettings() {
-        const upstream = normalizeBaseUrl(fields.upstream.value);
-        const port = integerValue(fields.port, 1024, 65535);
-        const timeoutMs = integerValue(fields.timeoutMs, 10000, 600000);
-        const maxTokensCap = integerValue(fields.maxTokensCap, 0, 1000000);
-        const temperature = fields.temperature.value;
-        if (temperature !== 'drop' && temperature !== 'pass') throw new TypeError('invalid-temperature');
-        const name = fields.name && typeof fields.name.value === 'string' && fields.name.value.trim() ? fields.name.value.trim().slice(0, 60) : '默认上游';
-        const current = upstreamsList[activeIndex] || upstreamsList[0];
-        const updated = {
-          id: current ? current.id : 'default',
-          name,
-          upstream,
-          port,
-          enabled: true,
-          timeoutMs,
-          maxTokensCap,
-          temperature
-        };
-        upstreamsList[activeIndex] = updated;
-        if (upstreamsList.length === 1 && updated.id === 'default' && updated.name === '默认上游') {
-          return { upstream, port, autoStart: fields.autoStart.checked, timeoutMs, maxTokensCap, temperature };
+      function readEntry() {
+        const upstream=checkInputs(true);
+        const name=$('nameInput').value.trim() || new URL(upstream).hostname;
+        return {id:selected,name:name.slice(0,60),upstream,enabled:true,
+          port:number('portInput',1024,65535,'本地端口'),timeoutMs:number('timeoutInput',10000,600000,'请求超时'),
+          maxTokensCap:number('maxTokensInput',0,1000000,'回答长度上限'),temperature:$('temperatureInput').value};
+      }
+      function randomId() {
+        const bytes=window.crypto.getRandomValues(new Uint8Array(16));
+        return Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('');
+      }
+      function renderLogs() {
+        const list=$('logList');list.replaceChildren();
+        for (const record of logs.get(selected) || ['暂无错误记录。']) {
+          const li=document.createElement('li');li.textContent=record;list.append(li);
         }
-        const primary = upstreamsList[0];
-        return {
-          upstream: primary.upstream,
-          port: primary.port,
-          autoStart: fields.autoStart.checked,
-          timeoutMs: primary.timeoutMs,
-          maxTokensCap: primary.maxTokensCap,
-          temperature: primary.temperature,
-          upstreams: upstreamsList.map(item => ({
-            id: item.id,
-            name: item.name,
-            upstream: normalizeBaseUrl(item.upstream),
-            port: Number(item.port),
-            enabled: item.enabled !== false,
-            timeoutMs: Number(item.timeoutMs),
-            maxTokensCap: Number(item.maxTokensCap),
-            temperature: item.temperature === 'pass' ? 'pass' : 'drop'
-          }))
-        };
       }
-
-      function updateEntryBadges() {
-        const upstreamsStatus = latestStatus && Array.isArray(latestStatus.upstreams) ? latestStatus.upstreams : null;
-        const activeEntryStatus = upstreamsStatus ? upstreamsStatus[activeIndex] || upstreamsStatus[0] : null;
-        const isConfigured = activeEntryStatus ? activeEntryStatus.configured === true : Boolean(latestStatus && latestStatus.configured === true);
-        const isRunning = activeEntryStatus ? activeEntryStatus.running === true : Boolean(latestStatus && latestStatus.running === true);
-        const keyBadge = byId('keyStatusBadge');
-        if (keyBadge) {
-          keyBadge.dataset.ready = String(isConfigured);
-          keyBadge.textContent = isConfigured ? '已加密保存' : '待配置';
+      function renderStatus() {
+        const e=saved();
+        const configured=!!e?.configured, running=!!e?.running, connected=running && e.successfulChats>0;
+        const verified=e?.verification;
+        const label=!configured?'等待配置':!running?'本机服务已停止':e.lastError?'需要检查连接':connected?'已转发客户端对话':verified?'已收到模型回复':'本机服务已启动';
+        text('runningLabel',label);
+        $('runningPill').dataset.running=e?.lastError?'error':String(running);
+        text('serviceLabel',e ? (entries().length>1 ? `${e.name} · ${e.port}` : e.name) : '');
+        text('nextStep',e?.lastError?explain(redact(e.lastError))[0]:!configured?'准备好服务商提供的地址和密钥，填入下方两项。':!running?'启动本机服务后，AiCode 才能连接。':connected?'已有对话通过本机服务成功转发。':verified?`测试耗时 ${verified.latencyMs} ms。下一步，在 AiCode 添加供应商。`:'还没有收到客户端对话。可先检查连接，再按下方说明接入。');
+        const done=[configured,running,connected];
+        for(let i=0;i<3;i++) {
+          const el=$(`step${i+1}Card`);
+          el.dataset.done=String(done[i]);
+          el.setAttribute('aria-current',done.indexOf(false)===i?'step':'false');
+          text(`num${i+1}`,done[i]?'✓':i+1);
         }
-        const s1 = byId('step1Card');
-        const s2 = byId('step2Card');
-        const s3 = byId('step3Card');
-        if (s1) s1.dataset.done = String(isConfigured);
-        if (s2) s2.dataset.done = String(isRunning);
-        if (s3) s3.dataset.done = String(isConfigured && isRunning);
-      }
-
-      function loadEntryIntoForm(entry) {
-        if (!entry) return;
-        if (fields.name) fields.name.value = typeof entry.name === 'string' && entry.name ? entry.name : '默认上游';
-        fields.upstream.value = typeof entry.upstream === 'string' && entry.upstream ? entry.upstream : DEFAULTS.upstream;
-        fields.port.value = String(Number.isInteger(entry.port) ? entry.port : DEFAULTS.port);
-        fields.timeoutMs.value = String(Number.isInteger(entry.timeoutMs) ? entry.timeoutMs : DEFAULTS.timeoutMs);
-        fields.maxTokensCap.value = String(Number.isInteger(entry.maxTokensCap) && entry.maxTokensCap >= 0 ? entry.maxTokensCap : DEFAULTS.maxTokensCap);
-        fields.temperature.value = entry.temperature === 'pass' ? 'pass' : DEFAULTS.temperature;
-        fields.apiKey.value = '';
-        byId('localBaseUrl').textContent = `http://127.0.0.1:${fields.port.value}/v1`;
-        updateEntryBadges();
-      }
-
-      function renderUpstreamTabs() {
-        const bar = byId('upstreamTabs');
-        const removeBtn = byId('removeUpstreamButton');
-        if (!bar) return;
-        bar.replaceChildren();
-        const statusMap = new Map();
-        if (latestStatus && Array.isArray(latestStatus.upstreams)) {
-          latestStatus.upstreams.forEach(u => { if (u && u.id) statusMap.set(u.id, u); });
-        }
-        upstreamsList.forEach((item, idx) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'button upstream-tab';
-          btn.dataset.active = String(idx === activeIndex);
-          const st = statusMap.get(item.id);
-          btn.dataset.state = st && st.running ? 'running' : (st && st.configured ? 'configured' : 'idle');
-          const dot = document.createElement('span');
-          dot.className = 'tab-dot';
-          dot.setAttribute('aria-hidden', 'true');
-          const text = document.createElement('span');
-          text.textContent = `#${idx + 1} ${item.name || item.id} · :${item.port}`;
-          btn.append(dot, text);
-          btn.addEventListener('click', () => {
-            if (busyAction || idx === activeIndex) return;
-            try { collectSettings(); } catch { /* keep switching even if draft is incomplete */ }
-            activeIndex = idx;
-            loadEntryIntoForm(upstreamsList[activeIndex]);
-            renderUpstreamTabs();
+        show('services',entries().length>0);
+        text('serviceCount',`${entries().length} / 32`);
+        show('removeUpstreamButton',!!e);
+        show('addUpstreamButton',!draft && entries().length<32);
+        const bar=$('upstreamTabs');bar.replaceChildren();
+        for (const item of entries()) {
+          const tab=document.createElement('button');tab.type='button';
+          tab.setAttribute('aria-pressed',String(item.id===selected));
+          const name=document.createElement('span');name.textContent=item.name;
+          const meta=document.createElement('small');meta.textContent=`${item.port} · ${item.running?'运行中':item.configured?'已停止':'待配置'}`;
+          tab.append(name,meta);
+          tab.addEventListener('click',()=>{
+            if (busy || item.id===selected || !canLeave()) return;
+            selectService(item.id);
           });
-          bar.append(btn);
-        });
-        if (removeBtn) removeBtn.hidden = upstreamsList.length <= 1;
-      }
-
-      function initializeForm(config, upstreams) {
-        if (formInitialized) return;
-        const value = config && typeof config === 'object' ? config : {};
-        fields.autoStart.checked = typeof value.autoStart === 'boolean' ? value.autoStart : DEFAULTS.autoStart;
-        if (Array.isArray(upstreams) && upstreams.length > 0) {
-          upstreamsList = upstreams.map((u, idx) => ({
-            id: typeof u.id === 'string' && u.id ? u.id : (idx === 0 ? 'default' : `up-${idx + 1}`),
-            name: typeof u.name === 'string' && u.name ? u.name : `上游 ${idx + 1}`,
-            upstream: typeof u.upstream === 'string' && u.upstream ? u.upstream : DEFAULTS.upstream,
-            port: Number.isInteger(u.port) ? u.port : DEFAULTS.port + idx,
-            enabled: u.enabled !== false,
-            timeoutMs: Number.isInteger(u.timeoutMs) ? u.timeoutMs : DEFAULTS.timeoutMs,
-            maxTokensCap: Number.isInteger(u.maxTokensCap) && u.maxTokensCap >= 0 ? u.maxTokensCap : DEFAULTS.maxTokensCap,
-            temperature: u.temperature === 'pass' ? 'pass' : DEFAULTS.temperature
-          }));
-        } else {
-          upstreamsList = [{
-            id: 'default',
-            name: '默认上游',
-            upstream: typeof value.upstream === 'string' && value.upstream ? value.upstream : DEFAULTS.upstream,
-            port: Number.isInteger(value.port) ? value.port : DEFAULTS.port,
-            enabled: true,
-            timeoutMs: Number.isInteger(value.timeoutMs) ? value.timeoutMs : DEFAULTS.timeoutMs,
-            maxTokensCap: Number.isInteger(value.maxTokensCap) && value.maxTokensCap >= 0 ? value.maxTokensCap : DEFAULTS.maxTokensCap,
-            temperature: value.temperature === 'pass' ? 'pass' : DEFAULTS.temperature
-          }];
+          bar.append(tab);
         }
-        activeIndex = 0;
-        loadEntryIntoForm(upstreamsList[0]);
-        renderUpstreamTabs();
-        formInitialized = true;
+        for (const id of ['runtime','catalog','stats']) show(id,!!e);
+        show('access',configured && running);
+        show('startButton',configured && !running);show('stopButton',running);show('testButton',configured);
+        text('localBaseUrl',e?.localBaseUrl || '');
+        text('accessStatus',connected?'已转发对话':'等待首次对话');
+        text('accessHint','在「设置 → AI 供应商」中新增供应商，按以下内容填写。');
+        text('configuredLabel',configured?'已保存服务密钥':'尚未配置密钥');
+        text('listenerState',running?`端口 ${e.port} 运行中`:'未启动');
+        text('catalogState',e?.modelCount==null?'未读取':`${e.modelCount} 个模型`);
+        text('modelCount',e?.modelCount==null?'':e.modelCount);
+        text('chatState',verified?`已收到回复 · ${verified.latencyMs} ms`:e?.lastError?.includes('对话测试 ·')?'未通过检查':'尚未验证');
+        text('testedModel',verified?`上次测试：${verified.model} · ${new Date(verified.checkedAt).toLocaleTimeString()}`:'');
+        text('requestsValue',e?.requests||0);text('activeValue',e?.active||0);text('successValue',e?.successfulChats||0);
+        text('runtimeError',e?.lastError?'最近错误：'+explain(redact(e.lastError))[0]:'');
+        text('saveButton',running?'仅保存并停止当前服务':'仅保存，不启动');
+        renderLogs();
       }
-
-      function displayCount(value) {
-        return Number.isFinite(value) && value >= 0 ? Math.floor(value).toLocaleString() : '—';
+      function selectService(id, added=null) {
+        draft=added;selected=id;
+        const e=saved() || draft || {...defaults,upstream:'',name:''};
+        url.value=e.upstream;key.value='';visibleKey(false);
+        $('nameInput').value=e.name;
+        port.value=String(e.port);$('timeoutInput').value=String(e.timeoutMs);$('maxTokensInput').value=String(e.maxTokensCap);
+        $('temperatureInput').value=e.temperature;
+        $('autoStartInput').checked=state.config.autoStart;
+        $('autoPortInput').checked=!saved();$('verifyInput').checked=true;
+        initialForm=fingerprint();
+        text('editHeading',saved()?'服务设置':'添加服务');
+        $('editor').open=!e.configured;
+        $('advanced').open=false;$('howTo').open=false;
+        show('removeBox',false);
+        $('modelSearchInput').value='';
+        text('modelNotice','');
+        $('copyHelp').className='hint';
+        text('copyHelp','先粘贴地址，再回来复制密钥。这里不要用服务商的密钥。');
+        message();renderStatus();checkInputs();renderModels();
       }
-
-      function applyStatus(status, initialize = false) {
-        if (!status || typeof status !== 'object') throw new TypeError('invalid-status');
-        latestStatus = status;
-        if (initialize) initializeForm(status.config, status.upstreams);
-        const running = status.running === true;
-        byId('runningPill').dataset.running = String(running);
-        byId('runningLabel').textContent = running ? '正在运行' : '已停止';
-        const activeEntryStatus = Array.isArray(status.upstreams) ? status.upstreams[activeIndex] || status.upstreams[0] : null;
-        const isConfigured = activeEntryStatus ? activeEntryStatus.configured === true : status.configured === true;
-        byId('configuredLabel').textContent = isConfigured ? '当前上游已配置密钥' : '尚未完成当前上游密钥配置';
-        byId('requestsValue').textContent = displayCount(status.requests);
-        byId('activeValue').textContent = displayCount(status.active);
-        const baseUrlText = activeEntryStatus && activeEntryStatus.localBaseUrl
-          ? activeEntryStatus.localBaseUrl
-          : (typeof status.localBaseUrl === 'string' && status.localBaseUrl ? status.localBaseUrl : '启动后显示');
-        byId('localBaseUrl').textContent = baseUrlText;
-        byId('runtimeError').hidden = !status.lastError;
-        byId('runtimeError').textContent = status.lastError ? displayError({ message: status.lastError }) : '';
-        updateEntryBadges();
-        renderUpstreamTabs();
+      function apply(status, id=selected, reset=false) {
+        if (!status?.upstreams?.length || !status.config) throw new Error('状态数据不完整，请重新打开插件。');
+        const changed=state && state.revision!==status.revision;
+        if (!reset && changed && (dirty() || draft)) throw new Error('服务配置已变更，请重新打开配置页。');
+        if (changed && !reset) catalogs.clear();
+        state=status;
+        if (reset || changed || !initialForm) selectService(status.upstreams.find(e=>e.id===id)?.id || status.upstreams[0].id);
+        else { renderStatus();checkInputs(); }
       }
-
-      function setNotice(message, kind = '') {
-        const notice = byId('notice');
-        notice.textContent = message;
-        notice.dataset.kind = kind;
-      }
-
-      function setBusy(action) {
-        busyAction = action;
-        document.querySelectorAll('[data-action]').forEach((button) => {
-          button.disabled = Boolean(action);
-          button.setAttribute('aria-busy', button.dataset.action === action ? 'true' : 'false');
-        });
-        Object.values(fields).forEach((field) => { field.disabled = Boolean(action); });
-      }
-
-      async function withBusy(action, operation) {
-        if (busyAction) return;
-        setNotice('');
-        setBusy(action);
-        try {
-          await operation();
-        } catch (error) {
-          const detail = displayError(error);
-          if (action === 'models') byId('modelsState').textContent = detail || '模型目录读取失败，请检查本机桥与上游连接。';
-          setNotice(detail || '操作未完成。请检查配置、连接状态后重试。', 'error');
-          if (action === 'refresh') {
-            byId('configuredLabel').textContent = detail || '状态读取失败，请检查插件运行时与密钥权限。';
-            byId('runningLabel').textContent = '状态读取失败';
-            byId('runningPill').dataset.running = 'error';
-          }
-        } finally {
-          setBusy('');
-        }
-      }
-
-      async function refreshStatus(initial = false) {
-        await withBusy('refresh', async () => {
-          const status = await invoke('ui.status');
-          applyStatus(status, initial);
-          setNotice('运行状态已更新。', 'success');
+      function refresh() {
+        return run('refresh',async()=>{
+          const first=!state;
+          apply(await invoke('ui.status'));
+          if (!first) message('已刷新运行状态。','success');
         });
       }
-
-      async function saveSettings(startAfter = false) {
-        await withBusy(startAfter ? 'save-start' : 'save', async () => {
-          let settings;
+      function canLeave() {
+        if (!dirty() && !draft) return true;
+        message('当前服务还有未保存的内容，请先保存或放弃编辑。','error');
+        $('editor').open=true;jump('discardButton');return false;
+      }
+      async function save(connect) {
+        if (!state) return;
+        await run(connect?'connect':'save',async()=>{
+          const e=readEntry(), token=key.value.trim();
+          const group=entries().map(item=>item.id===selected?e:settingsOf(item));
+          if (!saved()) group.push(e);
+          const verify=connect && $('verifyInput').checked;
+          const payload={activeId:selected,upstreams:group,autoStart:$('autoStartInput').checked,
+            revision:state.revision,autoPort:$('autoPortInput').checked,verify};
+          const oldPort=saved()?.port;
+          visibleKey(false);
+          message(verify?'正在检查本地端口、模型目录和真实对话，请稍候…':'正在保存配置…');
+          const slot=token?'mmsp-stage-'+randomId():null;
           try {
-            settings = collectSettings();
-          } catch {
-            setNotice('请检查上游地址和数值范围。远端上游须使用 HTTPS，地址不能包含凭据、查询参数或片段。', 'error');
-            return;
+            if (slot) {
+              payload.stagedKey=slot;
+              const result=await bridgeRequest(()=>window.aicode.secrets.set(slot,JSON.stringify({upstream:e.upstream,apiKey:token})));
+              if (result?.ok===false) throw new Error('密钥写入失败。');
+            }
+            const response=await invoke(connect?'ui.saveAndStart':'ui.save',payload);
+            const check=response.verification;
+            if (verify && (!check?.ok || check.id!==selected)) throw new Error('未收到测试结果，请刷新状态确认。');
+            const selectedState=response.upstreams.find(row=>row.id===selected);
+            if (!selectedState?.configured || (connect && !selectedState.running)) throw new Error('服务状态未确认，请刷新状态。');
+            key.value='';
+            if (check) catalogs.set(selected,check.models); else catalogs.delete(selected);
+            apply(response,selected,true);
+            $('services').open=false;
+            let success=verify?`已收到 ${check.model} 的回复，已保存并启动。`:connect?'已保存并启动本机服务，尚未测试对话。':'配置已保存。当前服务已停止，需要使用时请重新启动。';
+            if (oldPort && oldPort!==selectedState.port) success+=' 端口已变更，请重新复制本机地址。';
+            message(success,'success');
+            jump('runningPill');
+          } finally {
+            if (slot) {
+              try { await bridgeRequest(()=>window.aicode.secrets.delete(slot)); }
+              catch { text('keyHelp','临时密钥清理未完成，请检查插件权限。'); }
+            }
           }
-          const apiKey = fields.apiKey.value.trim();
-          if (apiKey && (apiKey.length > 8192 || Array.from(apiKey).some(char => char.charCodeAt(0) <= 32))) {
-            setNotice('API Key 含空白或长度超限，请重新粘贴完整密钥。', 'error');
-            return;
-          }
-          if (apiKey) {
-            sensitiveValue = apiKey;
-            const current = upstreamsList[activeIndex] || upstreamsList[0];
-            const currentUpstream = normalizeBaseUrl(fields.upstream.value);
-            const secretKey = current && current.id && current.id !== 'default' ? `mmsp-cred-${current.id}` : SECRET_SLOT;
-            await bridgeRequest(() => window.aicode.secrets.set(secretKey, JSON.stringify({ upstream: currentUpstream, apiKey })));
-            fields.apiKey.value = '';
-          }
-          const status = startAfter ? await invoke('ui.saveAndStart', settings) : await invoke('ui.save', settings);
-          applyStatus(status);
-          fields.upstream.value = normalizeBaseUrl(fields.upstream.value);
-          renderUpstreamTabs();
-          setNotice(
-            startAfter
-              ? '配置已保存并启动本机桥，现在可直接复制右侧 URL 与连接密钥。'
-              : '配置已保存。本机桥已停止；需要使用时请重新启动。',
-            'success'
-          );
         });
       }
-
-      async function changeRuntime(action) {
-        await withBusy(action, async () => {
-          const status = await invoke(action === 'start' ? 'ui.start' : 'ui.stop');
-          applyStatus(status);
-          setNotice(action === 'start' ? '本机桥已启动，进程内签名缓存已重置。' : '本机桥已停止。', 'success');
+      function runtime(action) {
+        if (!canLeave() || !saved()) return;
+        return run(action,async()=>{
+          apply(await invoke(action==='start'?'ui.start':'ui.stop',{id:selected,revision:state.revision}));
+          message(action==='start'?'本机服务已启动。':'当前服务已停止。','success');
+          jump('feedback');
         });
       }
-
-      function renderModels(models, filterQuery) {
-        const list = byId('modelList');
-        list.replaceChildren();
-        if (!Array.isArray(models)) throw new TypeError('invalid-model-list');
-        if (filterQuery === undefined) loadedModels = models;
-        const searchInput = byId('modelSearchInput');
-        const keyword = typeof filterQuery === 'string'
-          ? filterQuery.trim().toLowerCase()
-          : (searchInput && typeof searchInput.value === 'string' ? searchInput.value.trim().toLowerCase() : '');
-        const filtered = keyword
-          ? models.filter(m => m && typeof m.id === 'string' && m.id.toLowerCase().includes(keyword))
-          : models;
-        byId('modelsState').textContent = models.length
-          ? (keyword ? `已匹配 ${filtered.length} / ${models.length} 个对话模型。` : `已加载 ${models.length} 个对话模型。`)
-          : '上游没有返回可用模型。';
-        filtered.forEach((model) => {
-          if (!model || typeof model.id !== 'string' || !model.id.trim()) return;
-          const item = document.createElement('li');
-          item.className = 'model-item';
-          const copy = document.createElement('div');
-          copy.className = 'model-copy';
-          const id = document.createElement('span');
-          id.className = 'model-id';
-          id.textContent = model.id;
-          const metadata = document.createElement('span');
-          metadata.className = 'model-meta';
-          const details = [];
-          if (typeof model.owned_by === 'string' && model.owned_by) details.push(model.owned_by);
-          if (Number.isFinite(model.context_window) && model.context_window > 0) details.push(`${model.context_window.toLocaleString()} context`);
-          metadata.textContent = details.join(' · ') || 'MMSP 模型';
-          const button = document.createElement('button');
-          button.className = 'button model-copy-button';
-          button.type = 'button';
-          button.dataset.action = 'copy-model';
-          button.dataset.model = model.id;
-          button.setAttribute('aria-label', `复制模型 ID ${model.id}`);
-          const label = document.createElement('span');
-          label.className = 'button-label';
-          label.textContent = '复制 ID';
-          const spinner = document.createElement('span');
-          spinner.className = 'spinner';
-          spinner.setAttribute('aria-hidden', 'true');
-          button.append(label, spinner);
-          button.addEventListener('click', () => copyModel(model.id, button));
-          copy.append(id, metadata);
-          item.append(copy, button);
-          list.append(item);
-        });
-      }
-
-      async function loadModels() {
-        await withBusy('models', async () => {
-          byId('modelsState').textContent = '正在读取上游模型目录…';
-          const current = upstreamsList[activeIndex] || upstreamsList[0];
-          const args = upstreamsList.length > 1 && current ? { id: current.id } : {};
-          const result = await invoke('ui.models', args);
-          renderModels(result && result.models);
-          setNotice('模型目录已更新。', 'success');
-        }).catch(() => {
-          byId('modelsState').textContent = '模型目录读取失败，请检查本机桥与上游连接。';
-        });
-      }
-
-      async function testCurrentUpstream() {
-        await withBusy('test', async () => {
-          const current = upstreamsList[activeIndex] || upstreamsList[0];
-          const args = current && current.id ? { id: current.id } : {};
-          const res = await invoke('ui.test', args);
-          if (!res || res.ok !== true) throw new Error('测试连接未通过');
-          if (Array.isArray(res.models)) renderModels(res.models);
-          setNotice(`测试连接成功（模型：${res.model}，耗时 ${res.latencyMs}ms，可用对话模型 ${res.modelsCount} 个）。`, 'success');
-        });
-      }
-
-      async function copyCurrentUrl() {
-        await withBusy('copy-url', async () => {
-          const current = upstreamsList[activeIndex] || upstreamsList[0];
-          const res = await invoke('ui.copyUrl', current && current.id ? { id: current.id } : {});
-          if (!res || res.ok !== true) throw new Error('复制本机 URL 失败');
-          setNotice(`已复制本机地址：${res.url}`, 'success');
-        });
-      }
-
-      function addUpstream() {
-        if (busyAction) return;
-        try { collectSettings(); } catch { /* allow adding even before fixing current draft */ }
-        if (upstreamsList.length >= 32) {
-          setNotice('最多支持添加 32 个上游端点。', 'error');
-          return;
-        }
-        const usedPorts = new Set(upstreamsList.map(u => Number(u.port)));
-        let nextPort = DEFAULTS.port + upstreamsList.length;
-        while (usedPorts.has(nextPort) && nextPort < 65535) nextPort += 1;
-        const nextIdx = upstreamsList.length + 1;
-        const entry = {
-          id: `up-${Date.now().toString(36)}-${nextIdx}`,
-          name: `MMSP 上游 ${nextIdx}`,
-          upstream: DEFAULTS.upstream,
-          port: nextPort,
-          enabled: true,
-          timeoutMs: DEFAULTS.timeoutMs,
-          maxTokensCap: DEFAULTS.maxTokensCap,
-          temperature: DEFAULTS.temperature
-        };
-        upstreamsList.push(entry);
-        activeIndex = upstreamsList.length - 1;
-        loadEntryIntoForm(entry);
-        renderUpstreamTabs();
-        setNotice(`已新增「${entry.name}」（本机端口 ${entry.port}），请填写上游 URL 与 API Key 后点击保存配置。`, 'success');
-      }
-
-      function removeCurrentUpstream() {
-        if (busyAction || upstreamsList.length <= 1) return;
-        const removed = upstreamsList.splice(activeIndex, 1)[0];
-        if (activeIndex >= upstreamsList.length) activeIndex = upstreamsList.length - 1;
-        loadEntryIntoForm(upstreamsList[activeIndex]);
-        renderUpstreamTabs();
-        setNotice(`已移除「${removed.name}」，请点击保存配置使其生效。`, 'success');
-      }
-
-      async function bindLocalKey() {
-        await withBusy('bind', async () => {
-          const result = await invoke('ui.bind');
-          if (!result || result.ok !== true) throw new TypeError('bind-failed');
-          setNotice('本机连接密钥已复制。', 'success');
-        });
-      }
-
-      async function copyModel(model, button) {
-        if (busyAction || !model) return;
-        setBusy('copy-model');
-        button.disabled = true;
-        button.setAttribute('aria-busy', 'true');
-        try {
-          const result = await invoke('ui.copyModel', { model });
-          if (!result || result.ok !== true) throw new TypeError('copy-failed');
-          setNotice('模型 ID 已复制。', 'success');
-        } catch (error) {
-          setNotice(displayError(error), 'error');
-        } finally {
-          button.disabled = false;
-          button.setAttribute('aria-busy', 'false');
-          setBusy('');
+      function renderModels() {
+        const list=$('modelList');list.replaceChildren();
+        const models=catalogs.get(selected);
+        if (!models) { text('modelsState','点击「刷新模型」读取目录，不发送对话消息。');return; }
+        const term=$('modelSearchInput').value.trim().toLowerCase();
+        const filtered=models.filter(m=>m.id.toLowerCase().includes(term));
+        text('modelsState',!models.length?'没有可用的对话模型。':!filtered.length?'未找到匹配的模型。':`${filtered.length} / ${models.length} 个对话模型`);
+        for (const model of filtered) {
+          const item=document.createElement('li');
+          const info=document.createElement('div');info.className='model-copy';
+          const name=document.createElement('span');name.className='mono';name.textContent=model.id;
+          const meta=document.createElement('small');meta.textContent=[model.owned_by,model.context_window?`上下文 ${model.context_window.toLocaleString()}`:''].filter(Boolean).join(' · ');
+          info.append(name,meta);
+          const copy=document.createElement('button');copy.type='button';copy.textContent='复制 ID';copy.setAttribute('aria-label','复制模型 ID '+model.id);
+          copy.addEventListener('click',()=>run('model-copy',async()=>{
+            if (!(await invoke('ui.copyModel',{id:selected,model:model.id}))?.ok) throw new Error('复制失败，请刷新模型。');
+            copy.textContent='已复制';text('modelNotice',`已复制 ${model.id}`);
+          }));
+          const test=document.createElement('button');test.type='button';test.className='plain';test.textContent='测试';test.setAttribute('aria-label','发送一条消息测试 '+model.id);
+          test.addEventListener('click',()=>check(true,model.id));
+          item.append(info,copy,test);list.append(item);
         }
       }
-
-      function handleAction(action) {
-        if (action === 'save') return saveSettings(false);
-        if (action === 'save-start') return saveSettings(true);
-        if (action === 'start' || action === 'stop') return changeRuntime(action);
-        if (action === 'refresh') return refreshStatus();
-        if (action === 'models') return loadModels();
-        if (action === 'bind') return bindLocalKey();
-        if (action === 'test') return testCurrentUpstream();
-        if (action === 'copy-url') return copyCurrentUrl();
-        if (action === 'add-upstream') return addUpstream();
-        if (action === 'remove-upstream') return removeCurrentUpstream();
-        return undefined;
-      }
-
-      const toggleKeyBtn = byId('toggleKeyButton');
-      if (toggleKeyBtn) {
-        toggleKeyBtn.addEventListener('click', () => {
-          const isPwd = fields.apiKey.type === 'password';
-          fields.apiKey.type = isPwd ? 'text' : 'password';
-          toggleKeyBtn.textContent = isPwd ? '隐藏' : '显示';
+      async function check(chat,model) {
+        if (!canLeave() || !saved()) return;
+        await run(chat?'test':'models',async()=>{
+          message(chat?'正在获取目录并等待模型回复…':'正在读取模型目录…');
+          if (chat) jump('feedback');
+          const result=await invoke(chat?'ui.test':'ui.models',{id:selected,revision:state.revision,model});
+          if (!Array.isArray(result?.models) || (result.id && result.id!==selected) || (chat && result.ok!==true)) throw new Error('没有收到可确认的检查结果。');
+          const e=current();e.modelCount=result.models.length;e.lastError=null;
+          if (chat) e.verification={model:result.model,latencyMs:result.latencyMs,checkedAt:Date.now()};
+          catalogs.set(selected,result.models);
+          renderModels();renderStatus();
+          message(chat?`已收到 ${result.model} 的回复，耗时 ${result.latencyMs} ms。`:'模型目录已更新。','success');
         });
       }
-      const searchBox = byId('modelSearchInput');
-      if (searchBox) {
-        searchBox.addEventListener('input', () => {
-          if (loadedModels.length > 0) renderModels(loadedModels, searchBox.value);
+      function copyAccess(isKey) {
+        if (!saved()?.running) return;
+        return run(isKey?'bind':'url',async()=>{
+          const result=await invoke(isKey?'ui.bind':'ui.copyUrl',isKey?{}:{id:selected,revision:state.revision});
+          if (!result?.ok) throw new Error('复制失败，请检查剪贴板权限。');
+          text('copyHelp',isKey?'已复制专用密钥。请立即粘贴到供应商的 API Key，勿发送给他人。':'已复制本机地址。先粘贴到 Base URL，再回来复制专用密钥。');
+          $('copyHelp').className='copy-status';
         });
       }
-
-      byId('configForm').addEventListener('submit', (event) => {
-        event.preventDefault();
-        void saveSettings(false);
+      function paste(isKey) {
+        return run(isKey?'paste-key':'paste-url',async()=>{
+          const result=await bridgeRequest(()=>window.aicode.clipboard.read());
+          const content=result.text?.trim();
+          if (!content || /[\r\n]/.test(content)) throw new Error('请先复制单行地址或密钥。');
+          if (!isKey && !/^https?:\/\//i.test(content)) throw new Error('剪贴板中没有完整的服务地址。');
+          if (isKey) visibleKey(false);
+          (isKey?key:url).value=content;
+          checkInputs();
+        });
+      }
+      for (const id of inputs) $(id).addEventListener('input',()=>{
+        if (id==='portInput') $('autoPortInput').checked=false;
+        checkInputs();
       });
-      actionButtons.forEach((button) => {
-        if (button.dataset.action !== 'save') {
-          button.addEventListener('click', () => { void handleAction(button.dataset.action); });
-        }
+      url.addEventListener('blur',()=>{const clean=serviceUrl(url.value);if(clean) url.value=clean;checkInputs();});
+      $('configForm').addEventListener('submit',event=>{event.preventDefault();void save(true);});
+      $('modelSearchInput').addEventListener('input',renderModels);
+      button('saveButton',()=>save(false));button('refreshButton',refresh);
+      button('startButton',()=>runtime('start'));button('stopButton',()=>runtime('stop'));
+      button('modelsButton',()=>check(false));button('testButton',()=>check(true));
+      button('copyUrlButton',()=>copyAccess(false));button('bindButton',()=>copyAccess(true));
+      button('pasteUrl',()=>paste(false));button('pasteKey',()=>paste(true));
+      button('toggleKeyButton',()=>visibleKey(key.type==='password'));
+      button('fixButton',()=>fix?.());
+      button('fixUrl',()=>{url.value=url.value.trim().replace(route,'');checkInputs();url.focus();});
+      button('step1Card',()=>focusField('upstreamInput'));
+      button('step2Card',()=>{if(saved()&&!dirty()) jump('runtime');else focusField('connectArea');});
+      button('step3Card',()=>{
+        if (saved()?.running) jump('access');
+        else { message('请先启动本机服务，再复制 AiCode 接入信息。'); if (saved()) jump('runtime'); else focusField('connectArea'); }
       });
-      void refreshStatus(true);
+      button('resetDefaults',()=>{
+        port.value=String(saved()?.port || nextPort());$('autoPortInput').checked=true;
+        $('timeoutInput').value=String(defaults.timeoutMs);$('maxTokensInput').value=String(defaults.maxTokensCap);
+        $('temperatureInput').value=defaults.temperature;$('autoStartInput').checked=true;$('verifyInput').checked=true;
+        checkInputs();
+      });
+      button('addUpstreamButton',()=>{
+        if (!canLeave() || entries().length>=32) return;
+        const entry={...defaults,id:'up-'+randomId(),name:'',upstream:'',port:nextPort()};
+        selectService(entry.id,entry);$('services').open=false;focusField('upstreamInput');
+      });
+      button('discardButton',()=>selectService(draft?state.upstreams[0].id:selected));
+      button('removeUpstreamButton',()=>{
+        if (!saved() || !canLeave()) return;
+        text('removeText',`移除「${saved().name}」？该服务将停止，保存的配置和服务密钥将被删除。`);
+        show('removeBox',true);jump('removeBox');
+      });
+      button('cancelRemove',()=>show('removeBox',false));
+      button('confirmRemove',()=>{
+        if ($('removeBox').hidden || !canLeave()) return;
+        return run('confirm',async()=>{
+          const result=await invoke('ui.remove',{id:selected,revision:state.revision});
+          catalogs.delete(selected);logs.delete(selected);
+          apply(result,result.upstreams[0].id,true);message('服务已移除。','success');
+        });
+      });
+      window.addEventListener('pagehide',()=>{key.value='';visibleKey(false);});
+      void refresh();
     })();
   </script>
 </body>
