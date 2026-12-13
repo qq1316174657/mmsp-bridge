@@ -1564,6 +1564,295 @@ var DEFAULT_CONFIG = {
 };
 var SECRET_KEY = "mmsp-credentials";
 
+// src/stream.ts
+var import_node_util = require("node:util");
+var StreamProtocolError = class extends Error {
+  constructor() {
+    super("Invalid MMSP stream protocol");
+    this.name = "StreamProtocolError";
+  }
+};
+var EmptyResponseError = class extends Error {
+  constructor() {
+    super("MMSP returned no user-visible response");
+    this.name = "EmptyResponseError";
+  }
+};
+var ALLOWED_FINISH_REASONS = /* @__PURE__ */ new Set(["stop", "length", "tool_call", "unknown"]);
+var MAX_STREAM_BYTES = 32 * 1024 * 1024;
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function cloneItem(item) {
+  return JSON.parse(JSON.stringify(item));
+}
+function validTokenCount(value) {
+  return value === null || typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function validateUsage(value) {
+  if (!isRecord(value) || !["cached_tokens", "prompt_tokens", "thoughts_tokens", "response_tokens"].every((key) => key in value)) {
+    throw new StreamProtocolError();
+  }
+  const usage = {};
+  for (const key of ["cached_tokens", "prompt_tokens", "thoughts_tokens", "response_tokens"]) {
+    if (!validTokenCount(value[key])) throw new StreamProtocolError();
+    usage[key] = value[key];
+  }
+  return usage;
+}
+function jsonSize(value) {
+  try {
+    return Buffer.byteLength(JSON.stringify(value), "utf8");
+  } catch {
+    throw new StreamProtocolError();
+  }
+}
+function binaryBytes(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (typeof value === "string" && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    return Buffer.from(value, "base64");
+  }
+  if (!isRecord(value) || value.type !== "Buffer" || !Array.isArray(value.data)) return null;
+  if (value.data.some((byte) => !Number.isSafeInteger(byte) || byte < 0 || byte > 255)) return null;
+  return Buffer.from(value.data);
+}
+function toOpenAiUsage(usage) {
+  if (!isRecord(usage)) throw new StreamProtocolError();
+  const cached = typeof usage.cached_tokens === "number" ? usage.cached_tokens : 0;
+  const prompt = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
+  const thoughts = typeof usage.thoughts_tokens === "number" ? usage.thoughts_tokens : 0;
+  const response = typeof usage.response_tokens === "number" ? usage.response_tokens : 0;
+  const input = cached + prompt;
+  const output = thoughts + response;
+  if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || !Number.isSafeInteger(input + output)) throw new StreamProtocolError();
+  return {
+    prompt_tokens: input,
+    completion_tokens: output,
+    total_tokens: input + output,
+    prompt_tokens_details: { cached_tokens: cached },
+    completion_tokens_details: { reasoning_tokens: thoughts }
+  };
+}
+function toFinishReason(reason, toolCalls) {
+  if (reason === "length") return "length";
+  if (toolCalls > 0) return "tool_calls";
+  return "stop";
+}
+var TurnTranslator = class {
+  constructor(model, reasoningField, options = {}) {
+    this.model = model;
+    this.reasoningField = reasoningField;
+    this.id = options.id ?? `chatcmpl-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+    this.created = options.created ?? Math.floor(Date.now() / 1e3);
+    this.maxBytes = Math.min(MAX_STREAM_BYTES, options.maxBytes ?? MAX_STREAM_BYTES);
+    if (!Number.isSafeInteger(this.maxBytes) || this.maxBytes < 1) throw new RangeError("maxBytes must be a positive integer");
+  }
+  id;
+  created;
+  text = "";
+  reasoning = "";
+  toolCalls = [];
+  items = [];
+  media = [];
+  finishReason = null;
+  usage = null;
+  openGroup = null;
+  stopped = false;
+  rejectedEmpty = false;
+  cumulativeBytes = 0;
+  maxBytes;
+  chunk(delta, finishReason = null) {
+    return {
+      id: this.id,
+      object: "chat.completion.chunk",
+      created: this.created,
+      model: this.model,
+      choices: [{ index: 0, delta, finish_reason: finishReason, logprobs: null }]
+    };
+  }
+  reasoningDelta(thinking) {
+    if (this.reasoningField === "reasoning") return { reasoning: thinking };
+    if (this.reasoningField === "both") return { reasoning_content: thinking, reasoning: thinking };
+    return { reasoning_content: thinking };
+  }
+  push(event) {
+    if (this.stopped || !isRecord(event) || event.role !== "assistant" || !Array.isArray(event.content_items)) {
+      throw new StreamProtocolError();
+    }
+    this.cumulativeBytes += jsonSize(event);
+    if (this.cumulativeBytes > this.maxBytes) throw new StreamProtocolError();
+    if (event.event_type === "stop") return this.pushStop(event);
+    if (event.event_type !== "delta" || event.usage_metadata !== null || event.finish_reason !== null || event.content_items.length !== 1) {
+      throw new StreamProtocolError();
+    }
+    const contentItems2 = event.content_items;
+    const raw = contentItems2[0];
+    if (!isRecord(raw) || typeof raw.type !== "string") throw new StreamProtocolError();
+    const match = /^(text|thinking|tool_call|inline_thinking)\.(delta|done)$/.exec(raw.type);
+    if (!match) throw new StreamProtocolError();
+    const kind = match[1];
+    const isDone = match[2] === "done";
+    if (!isDone) return this.pushFragment(raw, kind);
+    return this.closeGroup(raw, kind);
+  }
+  pushFragment(item, kind) {
+    if (!this.openGroup) {
+      this.openGroup = { kind, fragments: "", name: "", toolCallId: "", fidelitySeen: false };
+    } else if (this.openGroup.kind !== kind) {
+      throw new StreamProtocolError();
+    }
+    const group = this.openGroup;
+    this.captureFidelity(group, item);
+    if (kind === "text") {
+      if (typeof item.text !== "string") throw new StreamProtocolError();
+      group.fragments += item.text;
+      this.text += item.text;
+      return item.text ? [this.chunk({ content: item.text })] : [];
+    }
+    if (kind === "thinking") {
+      if (typeof item.thinking !== "string") throw new StreamProtocolError();
+      group.fragments += item.thinking;
+      this.reasoning += item.thinking;
+      return item.thinking ? [this.chunk(this.reasoningDelta(item.thinking))] : [];
+    }
+    if (kind === "inline_thinking") {
+      const data = binaryBytes(item.data);
+      if (!data || typeof item.mime_type !== "string") throw new StreamProtocolError();
+      if (group.mimeType !== void 0 && group.mimeType !== item.mime_type) throw new StreamProtocolError();
+      group.mimeType = item.mime_type;
+      group.fragments += data.toString("latin1");
+      return [];
+    }
+    if (typeof item.arguments !== "string" || typeof item.name !== "string" || typeof item.tool_call_id !== "string") {
+      throw new StreamProtocolError();
+    }
+    if (!group.toolCallId) {
+      if (!item.name || !item.tool_call_id) throw new StreamProtocolError();
+      group.name = item.name;
+      group.toolCallId = item.tool_call_id;
+    } else if (item.name !== "" || item.tool_call_id !== "") {
+      throw new StreamProtocolError();
+    }
+    group.fragments += item.arguments;
+    return [];
+  }
+  captureFidelity(group, item) {
+    if (!Object.hasOwn(item, "fidelity")) return;
+    const fidelity = item.fidelity;
+    if (!isRecord(fidelity) || Object.keys(fidelity).length === 0 || group.fidelitySeen) throw new StreamProtocolError();
+    group.fidelity = fidelity;
+    group.fidelitySeen = true;
+  }
+  closeGroup(item, kind) {
+    const group = this.openGroup;
+    if (!group || group.kind !== kind) throw new StreamProtocolError();
+    if (group.fidelitySeen !== Object.hasOwn(item, "fidelity")) throw new StreamProtocolError();
+    if (group.fidelitySeen && !(0, import_node_util.isDeepStrictEqual)(group.fidelity, item.fidelity)) throw new StreamProtocolError();
+    let chunks = [];
+    if (kind === "text") {
+      if (typeof item.text !== "string" || item.text !== group.fragments) throw new StreamProtocolError();
+    } else if (kind === "thinking") {
+      if (typeof item.thinking !== "string" || item.thinking !== group.fragments) throw new StreamProtocolError();
+    } else if (kind === "inline_thinking") {
+      const data = binaryBytes(item.data);
+      if (!data || typeof item.mime_type !== "string" || item.mime_type !== group.mimeType || data.toString("latin1") !== group.fragments) throw new StreamProtocolError();
+    } else {
+      if (typeof item.name !== "string" || item.name !== group.name || typeof item.tool_call_id !== "string" || item.tool_call_id !== group.toolCallId || typeof item.arguments !== "string" || item.arguments !== group.fragments) throw new StreamProtocolError();
+      let parsed;
+      try {
+        parsed = JSON.parse(item.arguments);
+      } catch {
+        throw new StreamProtocolError();
+      }
+      if (!isRecord(parsed)) throw new StreamProtocolError();
+      if (this.toolCalls.some((existing) => existing.id === group.toolCallId)) throw new StreamProtocolError();
+      const call = { id: group.toolCallId, name: group.name, arguments: item.arguments };
+      this.toolCalls.push(call);
+      chunks = [this.chunk({ tool_calls: [{
+        index: this.toolCalls.length - 1,
+        id: call.id,
+        type: "function",
+        function: { name: call.name, arguments: call.arguments }
+      }] })];
+    }
+    this.items.push(cloneItem(item));
+    this.openGroup = null;
+    return chunks;
+  }
+  pushStop(event) {
+    const contentItems2 = event.content_items;
+    if (contentItems2.length !== 0 || this.openGroup || typeof event.finish_reason !== "string" || !ALLOWED_FINISH_REASONS.has(event.finish_reason)) throw new StreamProtocolError();
+    const usage = validateUsage(event.usage_metadata);
+    if (this.text.length === 0 && this.toolCalls.length === 0) {
+      this.stopped = true;
+      this.rejectedEmpty = true;
+      throw new EmptyResponseError();
+    }
+    this.finishReason = event.finish_reason;
+    this.usage = usage;
+    this.stopped = true;
+    return [this.chunk({}, toFinishReason(this.finishReason, this.toolCalls.length))];
+  }
+  result() {
+    if (this.rejectedEmpty) throw new EmptyResponseError();
+    if (!this.stopped || !this.finishReason || !this.usage) throw new StreamProtocolError();
+    return {
+      id: this.id,
+      model: this.model,
+      created: this.created,
+      text: this.text,
+      reasoning: this.reasoning,
+      toolCalls: this.toolCalls.map((call) => ({ ...call })),
+      finishReason: toFinishReason(this.finishReason, this.toolCalls.length),
+      usage: toOpenAiUsage(this.usage),
+      items: this.items.map(cloneItem),
+      media: this.media.map((item) => ({ ...item })),
+      empty: false
+    };
+  }
+  usageChunk() {
+    const result = this.result();
+    return {
+      id: this.id,
+      object: "chat.completion.chunk",
+      created: this.created,
+      model: this.model,
+      choices: [],
+      usage: result.usage
+    };
+  }
+  toCompletion() {
+    const result = this.result();
+    const message = {
+      role: "assistant",
+      content: result.text || null
+    };
+    if (result.reasoning) {
+      if (this.reasoningField === "reasoning") message.reasoning = result.reasoning;
+      else if (this.reasoningField === "both") {
+        message.reasoning_content = result.reasoning;
+        message.reasoning = result.reasoning;
+      } else message.reasoning_content = result.reasoning;
+    }
+    if (result.toolCalls.length > 0) {
+      message.tool_calls = result.toolCalls.map((call) => ({
+        id: call.id,
+        type: "function",
+        function: { name: call.name, arguments: call.arguments }
+      }));
+    }
+    if (result.media.length > 0) message.mmsp_media = result.media;
+    return {
+      id: result.id,
+      object: "chat.completion",
+      created: result.created,
+      model: result.model,
+      choices: [{ index: 0, message, finish_reason: result.finishReason, logprobs: null }],
+      usage: result.usage
+    };
+  }
+};
+
 // src/bridge-server.ts
 var import_node_http = __toESM(require("node:http"));
 var import_node_crypto2 = require("node:crypto");
@@ -1685,6 +1974,7 @@ function nonChatModelKind(model) {
 }
 function normalizeBaseUrl(raw) {
   let url;
+  if (!/^https?:\/\//i.test(raw.trim()) || /[?#\\\s]/.test(raw.trim())) throw new Error("Invalid MMSP Base URL");
   try {
     url = new URL(raw.trim());
   } catch {
@@ -1695,7 +1985,7 @@ function normalizeBaseUrl(raw) {
     throw new Error("MMSP Base URL requires HTTPS (HTTP only on loopback), without credentials, query or fragment");
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  if (/\/(stream|models|chat\/completions|responses)$/.test(url.pathname)) {
+  if (/\/(stream|models|chat\/completions|responses)$/i.test(url.pathname)) {
     throw new Error("Enter the MMSP Base URL, not an inference or models route");
   }
   return url.toString().replace(/\/+$/, "");
@@ -1765,7 +2055,9 @@ async function open(options, route, request) {
     return { response, dispose, controller };
   } catch (error) {
     dispose();
-    throw new Error(safeMessage(error, [options.apiKey]));
+    const reason = error instanceof Error && record(error.cause) ? error.cause.code : void 0;
+    const prefix = typeof reason === "string" && /^(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|CERT_HAS_EXPIRED)$/.test(reason) ? `${reason}: ` : "";
+    throw new Error(prefix + safeMessage(error, [options.apiKey]));
   }
 }
 async function* sseData(body, limit = 4 * 1024 * 1024) {
@@ -1873,7 +2165,8 @@ async function listModels(options) {
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new Error(`MMSP models HTTP ${response.status}: invalid JSON`);
+      if (response.status !== 200) throw upstreamError({}, response.status, options.apiKey);
+      throw new Error("MMSP models HTTP 200: invalid JSON");
     }
     if (response.status !== 200) throw upstreamError(parsed, response.status, options.apiKey);
     if (!record(parsed) || !Array.isArray(parsed.data) || parsed.data.length > 2e3) throw new Error("Invalid MMSP model list");
@@ -1885,8 +2178,7 @@ async function listModels(options) {
       if (typeof row.context_window === "number" && Number.isSafeInteger(row.context_window) && row.context_window > 0) model.context_window = row.context_window;
       return model;
     });
-    const chatOnly = all.filter((model) => nonChatModelKind(model.id) === null);
-    return chatOnly.length > 0 ? chatOnly : all;
+    return all.filter((model) => nonChatModelKind(model.id) === null);
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
@@ -1911,7 +2203,7 @@ var REASONING_LEVELS = {
   xhigh: "xhigh",
   max: "max"
 };
-function isRecord(value) {
+function isRecord2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function fail(message) {
@@ -1925,12 +2217,12 @@ function contentParts(value) {
   if (value === null || value === void 0) return [];
   if (!isPartArray(value)) fail("message content has an unsupported shape");
   for (const part of value) {
-    if (!isRecord(part)) fail("message content contains an invalid part");
+    if (!isRecord2(part)) fail("message content contains an invalid part");
   }
   return value;
 }
 function imageUrl(value) {
-  const url = typeof value === "string" ? value : isRecord(value) && typeof value.url === "string" ? value.url : "";
+  const url = typeof value === "string" ? value : isRecord2(value) && typeof value.url === "string" ? value.url : "";
   if (/^https?:\/\//i.test(url)) {
     try {
       const parsed = new URL(url);
@@ -1950,7 +2242,7 @@ function contentItems(value) {
       items.push({ type: "text.done", text: part });
       continue;
     }
-    if (!isRecord(part) || typeof part.type !== "string") fail("message content contains an invalid part");
+    if (!isRecord2(part) || typeof part.type !== "string") fail("message content contains an invalid part");
     if (part.type === "text") {
       if (Object.keys(part).some((key) => key !== "type" && key !== "text")) fail("text content part has unsupported fields");
       if (typeof part.text !== "string") fail("text content must be a string");
@@ -1960,7 +2252,7 @@ function contentItems(value) {
     if (part.type === "image_url") {
       if (Object.keys(part).some((key) => key !== "type" && key !== "image_url")) fail("image content part has unsupported fields");
       const imageValue = part.image_url;
-      if (isRecord(imageValue) && imageValue.detail !== void 0 && imageValue.detail !== "auto") {
+      if (isRecord2(imageValue) && imageValue.detail !== void 0 && imageValue.detail !== "auto") {
         fail("non-default image detail is unsupported");
       }
       items.push({ type: "image_url.done", image_url: imageUrl(part.image_url) });
@@ -1978,14 +2270,14 @@ function parseToolArguments(value) {
   } catch {
     fail("tool arguments must be valid JSON object text");
   }
-  if (!isRecord(parsed)) fail("tool arguments must encode a JSON object");
+  if (!isRecord2(parsed)) fail("tool arguments must encode a JSON object");
   return value;
 }
 function readToolCalls(value) {
   if (value === void 0) return [];
   if (!Array.isArray(value)) fail("assistant tool_calls must be an array");
   return value.map((candidate) => {
-    if (!isRecord(candidate) || !isRecord(candidate.function)) fail("assistant tool call is invalid");
+    if (!isRecord2(candidate) || !isRecord2(candidate.function)) fail("assistant tool call is invalid");
     if (Object.keys(candidate).some((key) => !["id", "type", "index", "function"].includes(key)) || Object.keys(candidate.function).some((key) => !["name", "arguments"].includes(key))) fail("assistant tool call contains unsupported fields");
     if (candidate.index !== void 0 && (!Number.isSafeInteger(candidate.index) || candidate.index < 0)) fail("tool call index is invalid");
     if (candidate.type !== void 0 && candidate.type !== "function") fail("only function tool calls are supported");
@@ -1996,7 +2288,7 @@ function readToolCalls(value) {
   });
 }
 function schemaObject(value) {
-  if (!isRecord(value)) fail("tool schema must be an object");
+  if (!isRecord2(value)) fail("tool schema must be an object");
   return value;
 }
 function readTools(request) {
@@ -2005,7 +2297,7 @@ function readTools(request) {
   if (request.tools !== void 0) {
     if (!Array.isArray(request.tools)) fail("tools must be an array");
     for (const candidate of request.tools) {
-      if (!isRecord(candidate) || candidate.type !== "function" || !isRecord(candidate.function)) {
+      if (!isRecord2(candidate) || candidate.type !== "function" || !isRecord2(candidate.function)) {
         fail("only function tool schemas are supported");
       }
       if (Object.keys(candidate).some((key) => !["type", "function"].includes(key)) || Object.keys(candidate.function).some((key) => !["name", "description", "parameters", "strict"].includes(key))) {
@@ -2017,7 +2309,7 @@ function readTools(request) {
   } else if (request.functions !== void 0) {
     if (!Array.isArray(request.functions)) fail("functions must be an array");
     for (const candidate of request.functions) {
-      if (!isRecord(candidate) || Object.keys(candidate).some((key) => !["name", "description", "parameters"].includes(key))) {
+      if (!isRecord2(candidate) || Object.keys(candidate).some((key) => !["name", "description", "parameters"].includes(key))) {
         fail("legacy function schema contains unsupported fields");
       }
       definitions.push(candidate);
@@ -2025,13 +2317,13 @@ function readTools(request) {
   }
   const names = /* @__PURE__ */ new Set();
   const tools = definitions.map((definition) => {
-    if (!isRecord(definition) || typeof definition.name !== "string" || !definition.name.trim()) fail("tool name is required");
+    if (!isRecord2(definition) || typeof definition.name !== "string" || !definition.name.trim()) fail("tool name is required");
     if (names.has(definition.name)) fail("tool names must be unique");
     names.add(definition.name);
     if (definition.description !== void 0 && typeof definition.description !== "string") fail("tool description must be a string");
     const parameters = definition.parameters === void 0 ? { type: "object", properties: {} } : schemaObject(definition.parameters);
     if (parameters.type !== void 0 && parameters.type !== "object") fail("tool parameters schema must describe an object");
-    if (parameters.properties !== void 0 && !isRecord(parameters.properties)) fail("tool schema properties must be an object");
+    if (parameters.properties !== void 0 && !isRecord2(parameters.properties)) fail("tool schema properties must be an object");
     if (parameters.required !== void 0 && (!Array.isArray(parameters.required) || parameters.required.some((field) => typeof field !== "string"))) fail("tool schema required must be a string array");
     return {
       name: definition.name,
@@ -2046,10 +2338,10 @@ function readToolChoice(request) {
   const choice = request.tool_choice ?? request.function_call;
   if (choice === void 0) return void 0;
   if (choice === "auto" || choice === "required" || choice === "none") return choice;
-  if (isRecord(choice) && Object.keys(choice).length === 1 && isRecord(choice.function) && Object.keys(choice.function).length === 1 && typeof choice.function.name === "string" && choice.function.name) {
+  if (isRecord2(choice) && Object.keys(choice).length === 1 && isRecord2(choice.function) && Object.keys(choice.function).length === 1 && typeof choice.function.name === "string" && choice.function.name) {
     return [choice.function.name];
   }
-  if (isRecord(choice) && Object.keys(choice).length === 1 && typeof choice.name === "string" && choice.name) return [choice.name];
+  if (isRecord2(choice) && Object.keys(choice).length === 1 && typeof choice.name === "string" && choice.name) return [choice.name];
   fail("tool_choice is unsupported");
 }
 function readThinkingLevel(request, settings2) {
@@ -2060,7 +2352,7 @@ function readThinkingLevel(request, settings2) {
     if (requestedLevel === void 0) fail("reasoning_effort is unsupported");
   }
   if (request.thinking !== void 0) {
-    if (!isRecord(request.thinking) || typeof request.thinking.type !== "string" || Object.keys(request.thinking).some((key) => key !== "type")) fail("thinking is unsupported");
+    if (!isRecord2(request.thinking) || typeof request.thinking.type !== "string" || Object.keys(request.thinking).some((key) => key !== "type")) fail("thinking is unsupported");
     if (request.thinking.type === "disabled") requestedLevel = "none";
     else if (request.thinking.type === "enabled") requestedLevel = "medium";
     else fail("thinking mode is unsupported");
@@ -2090,13 +2382,13 @@ function validateSampling(request) {
     ["parallel_tool_calls", request.parallel_tool_calls, true]
   ];
   for (const [name, value, neutral] of extensions) {
-    if (name === "logit_bias" && isRecord(value) && Object.keys(value).length === 0) continue;
+    if (name === "logit_bias" && isRecord2(value) && Object.keys(value).length === 0) continue;
     if (value !== void 0 && value !== neutral) fail(`${name} is unsupported`);
   }
 }
 function validateResponseFormat(value) {
   if (value === void 0) return;
-  if (!isRecord(value) || typeof value.type !== "string") fail("response_format is invalid");
+  if (!isRecord2(value) || typeof value.type !== "string") fail("response_format is invalid");
   if (value.type !== "text") fail("response_format is unsupported by the MMSP bridge");
   if (Object.keys(value).some((key) => key !== "type")) fail("response_format options are unsupported");
 }
@@ -2115,7 +2407,7 @@ function textOfSystem(value) {
 function safeCloneItem(item) {
   try {
     const cloned = JSON.parse(JSON.stringify(item));
-    if (!isRecord(cloned) || typeof cloned.type !== "string") fail("cached fidelity item is invalid");
+    if (!isRecord2(cloned) || typeof cloned.type !== "string") fail("cached fidelity item is invalid");
     return cloned;
   } catch (error) {
     if (error instanceof BadRequest) throw error;
@@ -2123,7 +2415,7 @@ function safeCloneItem(item) {
   }
 }
 function buildRequest(request, options) {
-  if (!isRecord(request)) fail("request body must be an object");
+  if (!isRecord2(request)) fail("request body must be an object");
   const model = typeof request.model === "string" ? request.model.trim() : "";
   if (!model) fail("model is required");
   const nonChatKind = nonChatModelKind(model);
@@ -2167,10 +2459,10 @@ function buildRequest(request, options) {
     if ((field === "user" || field === "metadata") && value !== void 0 && value !== null) fail(`${field} is unsupported`);
   }
   if (request.stream !== void 0 && typeof request.stream !== "boolean") fail("stream must be a boolean");
-  if (request.stream_options !== void 0 && (!isRecord(request.stream_options) || Object.keys(request.stream_options).some((key) => key !== "include_usage") || request.stream_options.include_usage !== void 0 && typeof request.stream_options.include_usage !== "boolean")) {
+  if (request.stream_options !== void 0 && (!isRecord2(request.stream_options) || Object.keys(request.stream_options).some((key) => key !== "include_usage") || request.stream_options.include_usage !== void 0 && typeof request.stream_options.include_usage !== "boolean")) {
     fail("stream_options are unsupported");
   }
-  if (isRecord(request.stream_options) && request.stream_options.include_usage === true && request.stream !== true) {
+  if (isRecord2(request.stream_options) && request.stream_options.include_usage === true && request.stream !== true) {
     fail("include_usage requires streaming");
   }
   const tools = readTools(request);
@@ -2180,14 +2472,14 @@ function buildRequest(request, options) {
   if (choice !== void 0 && !tools && (Array.isArray(choice) || choice === "required")) fail("tool_choice requires tools");
   const { config: settings2, store, sessionId, scope } = options;
   const messages = [];
-  const systemParts = request.messages.filter((message) => isRecord(message) && (message.role === "system" || message.role === "developer")).map((message) => textOfSystem(message.content));
+  const systemParts = request.messages.filter((message) => isRecord2(message) && (message.role === "system" || message.role === "developer")).map((message) => textOfSystem(message.content));
   const systemPrompt = systemParts.filter((part) => part.length > 0).join("\n\n");
   const pendingCalls = /* @__PURE__ */ new Map();
   const seenCallIds = /* @__PURE__ */ new Set();
   const dropped = [];
   const optional = [];
   for (const candidate of request.messages) {
-    if (!isRecord(candidate) || typeof candidate.role !== "string") fail("message is invalid");
+    if (!isRecord2(candidate) || typeof candidate.role !== "string") fail("message is invalid");
     const message = candidate;
     const role = message.role;
     const allowedFields = role === "assistant" ? /* @__PURE__ */ new Set(["role", "content", "tool_calls", "reasoning_content", "reasoning"]) : role === "tool" ? /* @__PURE__ */ new Set(["role", "content", "tool_call_id", "name"]) : role === "user" ? /* @__PURE__ */ new Set(["role", "content"]) : role === "system" || role === "developer" ? /* @__PURE__ */ new Set(["role", "content"]) : /* @__PURE__ */ new Set(["role"]);
@@ -2302,295 +2594,6 @@ function buildRequest(request, options) {
   return { model, messages, config: mmspConfig, dropped, optional };
 }
 
-// src/stream.ts
-var import_node_util = require("node:util");
-var StreamProtocolError = class extends Error {
-  constructor() {
-    super("Invalid MMSP stream protocol");
-    this.name = "StreamProtocolError";
-  }
-};
-var EmptyResponseError = class extends Error {
-  constructor() {
-    super("MMSP returned no user-visible response");
-    this.name = "EmptyResponseError";
-  }
-};
-var ALLOWED_FINISH_REASONS = /* @__PURE__ */ new Set(["stop", "length", "tool_call", "unknown"]);
-var MAX_STREAM_BYTES = 32 * 1024 * 1024;
-function isRecord2(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function cloneItem(item) {
-  return JSON.parse(JSON.stringify(item));
-}
-function validTokenCount(value) {
-  return value === null || typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-function validateUsage(value) {
-  if (!isRecord2(value) || !["cached_tokens", "prompt_tokens", "thoughts_tokens", "response_tokens"].every((key) => key in value)) {
-    throw new StreamProtocolError();
-  }
-  const usage = {};
-  for (const key of ["cached_tokens", "prompt_tokens", "thoughts_tokens", "response_tokens"]) {
-    if (!validTokenCount(value[key])) throw new StreamProtocolError();
-    usage[key] = value[key];
-  }
-  return usage;
-}
-function jsonSize(value) {
-  try {
-    return Buffer.byteLength(JSON.stringify(value), "utf8");
-  } catch {
-    throw new StreamProtocolError();
-  }
-}
-function binaryBytes(value) {
-  if (Buffer.isBuffer(value)) return value;
-  if (typeof value === "string" && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
-    return Buffer.from(value, "base64");
-  }
-  if (!isRecord2(value) || value.type !== "Buffer" || !Array.isArray(value.data)) return null;
-  if (value.data.some((byte) => !Number.isSafeInteger(byte) || byte < 0 || byte > 255)) return null;
-  return Buffer.from(value.data);
-}
-function toOpenAiUsage(usage) {
-  if (!isRecord2(usage)) throw new StreamProtocolError();
-  const cached = typeof usage.cached_tokens === "number" ? usage.cached_tokens : 0;
-  const prompt = typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : 0;
-  const thoughts = typeof usage.thoughts_tokens === "number" ? usage.thoughts_tokens : 0;
-  const response = typeof usage.response_tokens === "number" ? usage.response_tokens : 0;
-  const input = cached + prompt;
-  const output = thoughts + response;
-  if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || !Number.isSafeInteger(input + output)) throw new StreamProtocolError();
-  return {
-    prompt_tokens: input,
-    completion_tokens: output,
-    total_tokens: input + output,
-    prompt_tokens_details: { cached_tokens: cached },
-    completion_tokens_details: { reasoning_tokens: thoughts }
-  };
-}
-function toFinishReason(reason, toolCalls) {
-  if (reason === "length") return "length";
-  if (toolCalls > 0) return "tool_calls";
-  return "stop";
-}
-var TurnTranslator = class {
-  constructor(model, reasoningField, options = {}) {
-    this.model = model;
-    this.reasoningField = reasoningField;
-    this.id = options.id ?? `chatcmpl-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
-    this.created = options.created ?? Math.floor(Date.now() / 1e3);
-    this.maxBytes = Math.min(MAX_STREAM_BYTES, options.maxBytes ?? MAX_STREAM_BYTES);
-    if (!Number.isSafeInteger(this.maxBytes) || this.maxBytes < 1) throw new RangeError("maxBytes must be a positive integer");
-  }
-  id;
-  created;
-  text = "";
-  reasoning = "";
-  toolCalls = [];
-  items = [];
-  media = [];
-  finishReason = null;
-  usage = null;
-  openGroup = null;
-  stopped = false;
-  rejectedEmpty = false;
-  cumulativeBytes = 0;
-  maxBytes;
-  chunk(delta, finishReason = null) {
-    return {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [{ index: 0, delta, finish_reason: finishReason, logprobs: null }]
-    };
-  }
-  reasoningDelta(thinking) {
-    if (this.reasoningField === "reasoning") return { reasoning: thinking };
-    if (this.reasoningField === "both") return { reasoning_content: thinking, reasoning: thinking };
-    return { reasoning_content: thinking };
-  }
-  push(event) {
-    if (this.stopped || !isRecord2(event) || event.role !== "assistant" || !Array.isArray(event.content_items)) {
-      throw new StreamProtocolError();
-    }
-    this.cumulativeBytes += jsonSize(event);
-    if (this.cumulativeBytes > this.maxBytes) throw new StreamProtocolError();
-    if (event.event_type === "stop") return this.pushStop(event);
-    if (event.event_type !== "delta" || event.usage_metadata !== null || event.finish_reason !== null || event.content_items.length !== 1) {
-      throw new StreamProtocolError();
-    }
-    const contentItems2 = event.content_items;
-    const raw = contentItems2[0];
-    if (!isRecord2(raw) || typeof raw.type !== "string") throw new StreamProtocolError();
-    const match = /^(text|thinking|tool_call|inline_thinking)\.(delta|done)$/.exec(raw.type);
-    if (!match) throw new StreamProtocolError();
-    const kind = match[1];
-    const isDone = match[2] === "done";
-    if (!isDone) return this.pushFragment(raw, kind);
-    return this.closeGroup(raw, kind);
-  }
-  pushFragment(item, kind) {
-    if (!this.openGroup) {
-      this.openGroup = { kind, fragments: "", name: "", toolCallId: "", fidelitySeen: false };
-    } else if (this.openGroup.kind !== kind) {
-      throw new StreamProtocolError();
-    }
-    const group = this.openGroup;
-    this.captureFidelity(group, item);
-    if (kind === "text") {
-      if (typeof item.text !== "string") throw new StreamProtocolError();
-      group.fragments += item.text;
-      this.text += item.text;
-      return item.text ? [this.chunk({ content: item.text })] : [];
-    }
-    if (kind === "thinking") {
-      if (typeof item.thinking !== "string") throw new StreamProtocolError();
-      group.fragments += item.thinking;
-      this.reasoning += item.thinking;
-      return item.thinking ? [this.chunk(this.reasoningDelta(item.thinking))] : [];
-    }
-    if (kind === "inline_thinking") {
-      const data = binaryBytes(item.data);
-      if (!data || typeof item.mime_type !== "string") throw new StreamProtocolError();
-      if (group.mimeType !== void 0 && group.mimeType !== item.mime_type) throw new StreamProtocolError();
-      group.mimeType = item.mime_type;
-      group.fragments += data.toString("latin1");
-      return [];
-    }
-    if (typeof item.arguments !== "string" || typeof item.name !== "string" || typeof item.tool_call_id !== "string") {
-      throw new StreamProtocolError();
-    }
-    if (!group.toolCallId) {
-      if (!item.name || !item.tool_call_id) throw new StreamProtocolError();
-      group.name = item.name;
-      group.toolCallId = item.tool_call_id;
-    } else if (item.name !== "" || item.tool_call_id !== "") {
-      throw new StreamProtocolError();
-    }
-    group.fragments += item.arguments;
-    return [];
-  }
-  captureFidelity(group, item) {
-    if (!Object.hasOwn(item, "fidelity")) return;
-    const fidelity = item.fidelity;
-    if (!isRecord2(fidelity) || Object.keys(fidelity).length === 0 || group.fidelitySeen) throw new StreamProtocolError();
-    group.fidelity = fidelity;
-    group.fidelitySeen = true;
-  }
-  closeGroup(item, kind) {
-    const group = this.openGroup;
-    if (!group || group.kind !== kind) throw new StreamProtocolError();
-    if (group.fidelitySeen !== Object.hasOwn(item, "fidelity")) throw new StreamProtocolError();
-    if (group.fidelitySeen && !(0, import_node_util.isDeepStrictEqual)(group.fidelity, item.fidelity)) throw new StreamProtocolError();
-    let chunks = [];
-    if (kind === "text") {
-      if (typeof item.text !== "string" || item.text !== group.fragments) throw new StreamProtocolError();
-    } else if (kind === "thinking") {
-      if (typeof item.thinking !== "string" || item.thinking !== group.fragments) throw new StreamProtocolError();
-    } else if (kind === "inline_thinking") {
-      const data = binaryBytes(item.data);
-      if (!data || typeof item.mime_type !== "string" || item.mime_type !== group.mimeType || data.toString("latin1") !== group.fragments) throw new StreamProtocolError();
-    } else {
-      if (typeof item.name !== "string" || item.name !== group.name || typeof item.tool_call_id !== "string" || item.tool_call_id !== group.toolCallId || typeof item.arguments !== "string" || item.arguments !== group.fragments) throw new StreamProtocolError();
-      let parsed;
-      try {
-        parsed = JSON.parse(item.arguments);
-      } catch {
-        throw new StreamProtocolError();
-      }
-      if (!isRecord2(parsed)) throw new StreamProtocolError();
-      if (this.toolCalls.some((existing) => existing.id === group.toolCallId)) throw new StreamProtocolError();
-      const call = { id: group.toolCallId, name: group.name, arguments: item.arguments };
-      this.toolCalls.push(call);
-      chunks = [this.chunk({ tool_calls: [{
-        index: this.toolCalls.length - 1,
-        id: call.id,
-        type: "function",
-        function: { name: call.name, arguments: call.arguments }
-      }] })];
-    }
-    this.items.push(cloneItem(item));
-    this.openGroup = null;
-    return chunks;
-  }
-  pushStop(event) {
-    const contentItems2 = event.content_items;
-    if (contentItems2.length !== 0 || this.openGroup || typeof event.finish_reason !== "string" || !ALLOWED_FINISH_REASONS.has(event.finish_reason)) throw new StreamProtocolError();
-    const usage = validateUsage(event.usage_metadata);
-    if (this.text.length === 0 && this.toolCalls.length === 0) {
-      this.stopped = true;
-      this.rejectedEmpty = true;
-      throw new EmptyResponseError();
-    }
-    this.finishReason = event.finish_reason;
-    this.usage = usage;
-    this.stopped = true;
-    return [this.chunk({}, toFinishReason(this.finishReason, this.toolCalls.length))];
-  }
-  result() {
-    if (this.rejectedEmpty) throw new EmptyResponseError();
-    if (!this.stopped || !this.finishReason || !this.usage) throw new StreamProtocolError();
-    return {
-      id: this.id,
-      model: this.model,
-      created: this.created,
-      text: this.text,
-      reasoning: this.reasoning,
-      toolCalls: this.toolCalls.map((call) => ({ ...call })),
-      finishReason: toFinishReason(this.finishReason, this.toolCalls.length),
-      usage: toOpenAiUsage(this.usage),
-      items: this.items.map(cloneItem),
-      media: this.media.map((item) => ({ ...item })),
-      empty: false
-    };
-  }
-  usageChunk() {
-    const result = this.result();
-    return {
-      id: this.id,
-      object: "chat.completion.chunk",
-      created: this.created,
-      model: this.model,
-      choices: [],
-      usage: result.usage
-    };
-  }
-  toCompletion() {
-    const result = this.result();
-    const message = {
-      role: "assistant",
-      content: result.text || null
-    };
-    if (result.reasoning) {
-      if (this.reasoningField === "reasoning") message.reasoning = result.reasoning;
-      else if (this.reasoningField === "both") {
-        message.reasoning_content = result.reasoning;
-        message.reasoning = result.reasoning;
-      } else message.reasoning_content = result.reasoning;
-    }
-    if (result.toolCalls.length > 0) {
-      message.tool_calls = result.toolCalls.map((call) => ({
-        id: call.id,
-        type: "function",
-        function: { name: call.name, arguments: call.arguments }
-      }));
-    }
-    if (result.media.length > 0) message.mmsp_media = result.media;
-    return {
-      id: result.id,
-      object: "chat.completion",
-      created: result.created,
-      model: result.model,
-      choices: [{ index: 0, message, finish_reason: result.finishReason, logprobs: null }],
-      usage: result.usage
-    };
-  }
-};
-
 // src/bridge-server.ts
 function errorInfo(error) {
   const status = error instanceof BadRequest ? 400 : error instanceof UpstreamError && error.status && error.status >= 400 && error.status <= 599 ? error.status : 502;
@@ -2629,11 +2632,25 @@ var BridgeServer = class {
   total = 0;
   lastError = null;
   modelsCache = null;
+  updating = false;
+  successfulChats = 0;
+  setUpdating(value) {
+    if (value && this.controllers.size) throw new Error("\u5F53\u524D\u670D\u52A1\u6B63\u5728\u5904\u7406\u8BF7\u6C42\uFF0C\u8BF7\u5728\u5BF9\u8BDD\u7ED3\u675F\u540E\u518D\u4FDD\u5B58\u3002");
+    this.updating = value;
+  }
+  reconfigure(options) {
+    if (!this.updating || options.config.port !== this.options.config.port) throw new Error("Invalid listener transition");
+    this.options = options;
+    this.store.clear();
+    this.modelsCache = null;
+    this.total = this.successfulChats = 0;
+    this.lastError = null;
+  }
   get baseUrl() {
     return `http://127.0.0.1:${this.options.config.port}/v1`;
   }
   status() {
-    return { running: Boolean(this.server?.listening), localBaseUrl: this.baseUrl, requests: this.total, active: this.controllers.size, lastError: this.lastError };
+    return { running: Boolean(this.server?.listening), localBaseUrl: this.baseUrl, requests: this.total, successfulChats: this.successfulChats, active: this.controllers.size, lastError: this.lastError };
   }
   async start() {
     if (this.server) return;
@@ -2647,6 +2664,8 @@ var BridgeServer = class {
     server.keepAliveTimeout = 1e3;
     server.maxConnections = 32;
     server.on("clientError", (_error, socket) => {
+      if (!socket.writable || socket.writableEnded) return socket.destroy();
+      socket.once("error", () => socket.destroy());
       socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
     });
     server.listen(this.options.config.port, "127.0.0.1");
@@ -2687,7 +2706,7 @@ var BridgeServer = class {
     if (res.destroyed || res.writableEnded) return;
     const { status, code } = errorInfo(error);
     const message = safeMessage(error, [this.options.credentials.apiKey, this.options.localKey]);
-    this.lastError = message;
+    this.lastError = error instanceof UpstreamError && error.status ? `HTTP ${error.status} \xB7 ${message}` : message;
     const json = JSON.stringify({ error: { message, type: status === 400 ? "invalid_request_error" : "api_error", code } });
     if (res.headersSent) {
       res.end(`data: ${json}
@@ -2708,6 +2727,12 @@ data: [DONE]
   }
   async handle(req, res) {
     res.setHeader("X-Content-Type-Options", "nosniff");
+    if (this.updating) {
+      res.writeHead(503, { "Retry-After": "2", "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "\u670D\u52A1\u6B63\u5728\u66F4\u65B0\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002" } }));
+      req.resume();
+      return;
+    }
     if (!this.authorize(req)) {
       this.respondError(res, new Error("\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\u4E0D\u6B63\u786E\u3002\u8BF7\u5728\u63D2\u4EF6\u9875\u590D\u5236\u672C\u673A\u8FDE\u63A5\u5BC6\u94A5\uFF0C\u586B\u5165 AiCode \u4F9B\u5E94\u5546\u7684 API Key \u680F\u3002\u4E0A\u6E38 MMSP Key \u53EA\u586B\u5728\u63D2\u4EF6\u9875\u3002"), 401);
       req.resume();
@@ -2744,7 +2769,13 @@ data: [DONE]
       } else {
         const body = await readJson(req);
         if (controller.signal.aborted) throw controller.signal.reason;
+        const current = this.options;
         await this.chat(body, req, res, controller.signal);
+        const markSent = () => {
+          if (this.options === current) this.successfulChats++;
+        };
+        if (res.writableFinished) markSent();
+        else if (!res.destroyed) res.once("finish", markSent);
       }
       this.lastError = null;
     } catch (error) {
@@ -2763,8 +2794,6 @@ data: [DONE]
     const session = req.headers["x-mmsp-session-id"] ?? req.headers["x-aicode-session-id"];
     if (session !== void 0 && (typeof session !== "string" || session.length > 256)) throw new BadRequest("Invalid session id");
     const scope = typeof session === "string" && session ? (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify([this.options.credentials.upstream, this.options.credentials.apiKey, session])).digest("hex") : void 0;
-    const requestedMaxTokens = body.max_completion_tokens ?? body.max_tokens;
-    const isTinyProbe = typeof requestedMaxTokens === "number" && requestedMaxTokens <= 64;
     const built = buildRequest(body, { config: this.options.config, store: this.store, sessionId: scope, scope });
     const translator = new TurnTranslator(built.model, this.options.config.reasoningField);
     let endChunks = [];
@@ -2786,51 +2815,23 @@ data: [DONE]
       heartbeat.unref();
     };
     try {
-      try {
-        for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
-          const chunks = translator.push(event);
-          if (event.event_type === "stop") {
-            endChunks = chunks;
-            continue;
-          }
-          if (stream && chunks.length) {
-            for (const chunk of chunks) {
-              if (chunk.choices?.some((choice) => choice.delta?.tool_calls)) {
-                toolChunks.push(chunk);
-              } else {
-                start();
-                await write(res, `data: ${JSON.stringify(chunk)}
-
-`, signal);
-              }
-            }
-          }
+      for await (const event of streamResponse({ model: built.model, messages: built.messages, config: built.config }, upstream)) {
+        const chunks = translator.push(event);
+        if (event.event_type === "stop") {
+          endChunks = chunks;
+          continue;
         }
-      } catch (streamError) {
-        if (streamError instanceof EmptyResponseError && isTinyProbe) {
-          if (stream) {
-            start();
-            await write(res, `data: ${JSON.stringify({ id: translator.id, object: "chat.completion.chunk", created: translator.created, model: built.model, choices: [{ index: 0, delta: { content: "OK" }, finish_reason: null, logprobs: null }] })}
-
-`, signal);
-            await write(res, `data: ${JSON.stringify({ id: translator.id, object: "chat.completion.chunk", created: translator.created, model: built.model, choices: [{ index: 0, delta: {}, finish_reason: "stop", logprobs: null }] })}
-
-`, signal);
-            res.end("data: [DONE]\n\n");
+        if (!stream) continue;
+        for (const chunk of chunks) {
+          if (chunk.choices?.some((choice) => choice.delta?.tool_calls)) {
+            toolChunks.push(chunk);
           } else {
-            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-            res.end(JSON.stringify({
-              id: translator.id,
-              object: "chat.completion",
-              created: translator.created,
-              model: built.model,
-              choices: [{ index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop", logprobs: null }],
-              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
-            }));
+            start();
+            await write(res, `data: ${JSON.stringify(chunk)}
+
+`, signal);
           }
-          return;
         }
-        throw streamError;
       }
       const result = translator.result();
       const names = result.toolCalls.map((call) => call.name);
@@ -2910,7 +2911,8 @@ function validateEntry(value, index) {
   if (Object.keys(value).some((key) => !itemFields.includes(key))) {
     throw new Error("Invalid upstream entry fields");
   }
-  const id = typeof value.id === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(value.id.trim()) ? value.id.trim() : `up-${index + 1}`;
+  if (typeof value.id !== "string" || !/^[a-zA-Z0-9_-]{1,48}$/.test(value.id)) throw new Error("Invalid service identifier");
+  const id = value.id;
   const name = typeof value.name === "string" && value.name.trim() ? value.name.trim().slice(0, 60) : `MMSP \u4E0A\u6E38 ${index + 1}`;
   if (typeof value.upstream !== "string") throw new Error("MMSP Base URL is required");
   validateNumbers(value);
@@ -2971,11 +2973,14 @@ var PluginRuntime = class {
   lastError = null;
   localKey = "";
   knownUpstreamKeys = /* @__PURE__ */ new Set();
-  models = [];
+  models = /* @__PURE__ */ new Map();
+  verified = /* @__PURE__ */ new Map();
+  slots = /* @__PURE__ */ new Map();
   closing = false;
-  revision = 0;
+  revision = "initial";
+  saved = false;
   transportError = null;
-  active = /* @__PURE__ */ new Set();
+  active = /* @__PURE__ */ new Map();
   async hostRequest(method, params) {
     if (this.transportError) throw this.transportError;
     const call = this.host;
@@ -3009,6 +3014,19 @@ var PluginRuntime = class {
         const parsed = parseSavedState(data);
         this.config = parsed.config;
         this.upstreams = parsed.upstreams;
+        this.saved = true;
+        if (object(data) && Array.isArray(data.upstreams)) {
+          if (typeof data.revision === "string") this.revision = data.revision;
+          this.saved = data.saved !== false;
+          if (object(data.slots)) {
+            for (const entry of this.upstreams) {
+              if (!Object.hasOwn(data.slots, entry.id)) continue;
+              const slot = data.slots[entry.id];
+              if (typeof slot !== "string" || !/^mmsp-live-[a-f0-9]{32}$/.test(slot)) throw new Error("Invalid service key reference");
+              this.slots.set(entry.id, slot);
+            }
+          }
+        }
       }
       this.loaded = true;
     })().finally(() => {
@@ -3023,34 +3041,34 @@ var PluginRuntime = class {
     } catch {
       throw new Error("Stored MMSP credential is invalid; save the API Key again");
     }
-    if (!object(value) || typeof value.apiKey !== "string" || !value.apiKey || /\s/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== "string") {
+    if (!object(value) || typeof value.apiKey !== "string" || !value.apiKey || /[^\x21-\x7e]/.test(value.apiKey) || value.apiKey.length > 8192 || typeof value.upstream !== "string") {
       throw new Error("Stored MMSP credential is invalid");
     }
+    if (this.knownUpstreamKeys.size >= 96) this.knownUpstreamKeys.delete(this.knownUpstreamKeys.values().next().value);
     this.knownUpstreamKeys.add(value.apiKey);
     if (normalizeBaseUrl(value.upstream) !== expectedUpstream) return null;
     return { apiKey: value.apiKey, upstream: expectedUpstream };
   }
-  async credentialsFor(entry) {
-    if (entry.id !== "default") {
-      const scoped = await this.hostRequest("host.secrets.get", { key: `mmsp-cred-${entry.id}` });
-      if (scoped?.value) {
-        const matched = this.parseSecretRecord(scoped.value, entry.upstream);
-        if (matched) return matched;
-      }
-    }
-    const legacy = await this.hostRequest("host.secrets.get", { key: SECRET_KEY });
-    if (legacy?.value) {
-      const matched = this.parseSecretRecord(legacy.value, entry.upstream);
-      if (matched) return matched;
-    }
-    if (entry.id === "default") {
-      const scopedDefault = await this.hostRequest("host.secrets.get", { key: "mmsp-cred-default" });
-      if (scopedDefault?.value) {
-        const matched = this.parseSecretRecord(scopedDefault.value, entry.upstream);
-        if (matched) return matched;
-      }
+  credentialKeys(id) {
+    const key = this.slots.get(id);
+    if (key) return [key];
+    return id === "default" ? [SECRET_KEY, "mmsp-cred-default"] : [`mmsp-cred-${id}`];
+  }
+  async credentialsFor(entry, stage) {
+    for (const key of stage ? [stage] : this.credentialKeys(entry.id)) {
+      const record2 = await this.hostRequest("host.secrets.get", { key });
+      if (!record2?.value) continue;
+      const credentials = this.parseSecretRecord(record2.value, entry.upstream);
+      if (credentials) return credentials;
     }
     return null;
+  }
+  async forgetSecret(key) {
+    try {
+      await this.hostRequest("host.secrets.delete", { key });
+    } catch {
+      process.stderr.write("[local.mmsp-bridge] Key cleanup failed\n");
+    }
   }
   async key() {
     if (this.localKey) return this.localKey;
@@ -3083,14 +3101,22 @@ var PluginRuntime = class {
   }
   async status() {
     await this.load();
+    const revision = this.revision;
     const upstreamStatuses = [];
     for (const entry of this.upstreams) {
-      const configured = Boolean(await this.credentialsFor(entry));
+      let configured = false;
+      try {
+        configured = Boolean(await this.credentialsFor(entry));
+      } catch (error) {
+        if (!(error instanceof Error && error.message.startsWith("Stored MMSP credential"))) throw error;
+        this.errors.set(entry.id, "\u670D\u52A1\u5BC6\u94A5\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u586B\u5199\u3002");
+      }
       const bridge = this.bridges.get(entry.id);
       const bStatus = bridge?.status() ?? {
         running: false,
         localBaseUrl: `http://127.0.0.1:${entry.port}/v1`,
         requests: 0,
+        successfulChats: 0,
         active: 0,
         lastError: this.errors.get(entry.id) ?? null
       };
@@ -3101,9 +3127,13 @@ var PluginRuntime = class {
         localBaseUrl: bStatus.localBaseUrl,
         requests: bStatus.requests,
         active: bStatus.active,
-        lastError: bStatus.lastError ?? this.errors.get(entry.id) ?? null
+        successfulChats: bStatus.successfulChats,
+        modelCount: this.models.get(entry.id)?.length ?? null,
+        verification: this.verified.get(entry.id) ?? null,
+        lastError: this.errors.get(entry.id) ?? bStatus.lastError
       });
     }
+    this.checkRevision(revision);
     const primary = upstreamStatuses[0];
     const anyRunning = upstreamStatuses.some((item) => item.running);
     const totalRequests = upstreamStatuses.reduce((sum, item) => sum + item.requests, 0);
@@ -3115,7 +3145,9 @@ var PluginRuntime = class {
       active: totalActive,
       lastError: this.lastError ?? primary.lastError,
       configured: primary.configured,
-      version: "1.1.2",
+      version: "1.2.0",
+      revision: this.revision,
+      saved: this.saved,
       transport: "ndjson",
       config: settings(this.config),
       upstreams: upstreamStatuses
@@ -3127,8 +3159,9 @@ var PluginRuntime = class {
     if (bridge) await bridge.stop();
   }
   async stop(id) {
-    this.revision++;
-    for (const task of this.active) task.abort(new Error("MMSP bridge stopped"));
+    for (const [key, task] of this.active) {
+      if (!id || key === id) task.abort(new Error("MMSP bridge stopped"));
+    }
     if (id) {
       await this.stopOne(id);
       return;
@@ -3139,10 +3172,9 @@ var PluginRuntime = class {
     }
   }
   async startEntry(entry, localKey) {
+    if (this.bridges.get(entry.id)?.status().running) return;
     const credentials = await this.credentialsFor(entry);
-    if (!credentials) {
-      throw new Error(`\u4E0A\u6E38\u300C${entry.name}\u300D\u5C1A\u672A\u4FDD\u5B58\u4E0E\u5F53\u524D Base URL \u914D\u5957\u7684 API Key\uFF0C\u8BF7\u5148\u4FDD\u5B58\u5BC6\u94A5\u518D\u542F\u52A8\u3002`);
-    }
+    if (!credentials) throw new Error("\u8BF7\u4E3A\u5F53\u524D\u670D\u52A1\u5730\u5740\u4FDD\u5B58\u670D\u52A1\u5BC6\u94A5\uFF08API Key\uFF09\u540E\u518D\u542F\u52A8\u3002");
     await this.stopOne(entry.id);
     const bridge = new BridgeServer({
       config: toBridgeConfig(entry, this.config.autoStart),
@@ -3169,95 +3201,222 @@ var PluginRuntime = class {
       this.lastError = null;
       return this.status();
     }
-    const candidates = [];
+    let failure;
     for (const entry of this.upstreams) {
-      if (entry.enabled && await this.credentialsFor(entry)) {
-        candidates.push(entry);
-      }
-    }
-    if (candidates.length === 0) {
-      const primary = this.upstreams[0];
-      await this.startEntry(primary, localKey);
-    } else {
-      for (const entry of candidates) {
+      if (!entry.enabled) continue;
+      try {
         await this.startEntry(entry, localKey);
+      } catch (error) {
+        const message = safeMessage(error, [this.localKey, ...this.knownUpstreamKeys]);
+        this.errors.set(entry.id, message);
+        failure = new Error(message);
       }
     }
-    this.lastError = null;
+    if (failure && !this.bridges.size) throw failure;
+    this.lastError = failure?.message ?? null;
     return this.status();
   }
-  async save(args) {
-    await this.load();
-    const parsed = parseSavedState(args);
-    const payload = Array.isArray(args.upstreams) ? { ...settings(parsed.config), upstreams: parsed.upstreams } : settings(parsed.config);
-    await this.hostRequest("host.fs.write", { path: CONFIG_PATH, content: JSON.stringify(payload) });
-    await this.stop();
-    this.config = parsed.config;
-    this.upstreams = parsed.upstreams;
-    this.models = [];
-    this.lastError = null;
-    this.errors.clear();
-    return this.status();
+  checkRevision(revision) {
+    if (revision !== void 0 && revision !== this.revision) throw new Error("\u670D\u52A1\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u914D\u7F6E\u9875\u540E\u518D\u64CD\u4F5C\u3002");
   }
-  async getModels(targetId) {
+  async persist(entries, autoStart, slots, saved = true) {
+    if (this.closing) throw new Error("MMSP plugin is shutting down");
+    const config = toBridgeConfig(entries[0], autoStart);
+    const revision = (0, import_node_crypto3.randomBytes)(16).toString("hex");
+    const payload = { ...settings(config), upstreams: entries, slots: Object.fromEntries(slots), revision, saved };
+    const result = await this.hostRequest("host.fs.write", { path: CONFIG_PATH, content: JSON.stringify(payload) });
+    if (result?.ok === false) throw new Error("\u914D\u7F6E\u5199\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u5B58\u50A8\u7A7A\u95F4\u3002");
+    const previous = new Map(this.upstreams.map((item) => [item.id, item]));
+    this.upstreams = entries.map((item) => {
+      const prior = previous.get(item.id);
+      return prior && JSON.stringify(item) === JSON.stringify(prior) && this.slots.get(item.id) === slots.get(item.id) ? prior : item;
+    });
+    this.config = config;
+    this.slots.clear();
+    for (const [id, slot] of slots) this.slots.set(id, slot);
+    this.revision = revision;
+    this.saved = saved;
+    this.lastError = null;
+  }
+  clearEntry(id) {
+    this.active.get(id)?.abort(new Error("\u670D\u52A1\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002"));
+    this.models.delete(id);
+    this.verified.delete(id);
+    this.errors.delete(id);
+  }
+  async remove(args) {
     await this.load();
-    const revision = this.revision;
-    if (this.closing || this.active.size >= 4) throw new Error("MMSP model refresh is unavailable or busy");
-    const entry = this.resolveEntry(targetId);
-    const credentials = await this.credentialsFor(entry);
-    if (this.closing || revision !== this.revision) throw new Error("MMSP settings changed; refresh models again");
-    if (!credentials) throw new Error(`\u8BF7\u5148\u4E3A\u4E0A\u6E38\u300C${entry.name}\u300D\u4FDD\u5B58 API Key\uFF0C\u518D\u5237\u65B0\u6A21\u578B\u3002`);
-    if (this.active.size >= 4) throw new Error("MMSP model refresh is busy");
-    const controller = new AbortController();
-    this.active.add(controller);
-    const upstream = entry.upstream;
+    this.checkRevision(args.revision);
+    if (typeof args.id !== "string" || !args.id.trim()) throw new Error("\u8BF7\u9009\u62E9\u8981\u79FB\u9664\u7684\u670D\u52A1\u3002");
+    const { id } = this.resolveEntry(args.id);
+    const entries = this.upstreams.filter((item) => item.id !== id);
+    const keys = this.credentialKeys(id);
+    const slots = new Map(this.slots);
+    slots.delete(id);
+    const bridge = this.bridges.get(id);
+    bridge?.setUpdating(true);
     try {
-      const models = await listModels({ baseUrl: upstream, apiKey: credentials.apiKey, timeoutMs: 25e3, signal: controller.signal });
-      if (controller.signal.aborted || this.closing || revision !== this.revision) throw new Error("MMSP settings changed; refresh models again");
-      this.models = models;
-      return { id: entry.id, name: entry.name, models: structuredClone(models) };
+      await this.persist(entries.length ? entries : [defaultEntry()], this.config.autoStart, slots, !!entries.length);
+      this.clearEntry(id);
+      await this.stopOne(id);
+      for (const key of keys) await this.forgetSecret(key);
     } finally {
-      controller.abort();
-      this.active.delete(controller);
+      bridge?.setUpdating(false);
     }
+    return this.status();
   }
-  async testUpstream(args) {
+  async reserve(entry, credentials, localKey, entries, auto) {
+    const taken = new Set(entries.filter((e) => e.id !== entry.id).map((e) => e.port));
+    const preferred = entry.port;
+    for (let i = 0; i < (auto ? 96 : 1); i++) {
+      const port = i === 0 ? preferred : DEFAULT_CONFIG.port + i - 1;
+      if (taken.has(port) || i && port === preferred) continue;
+      const config = toBridgeConfig({ ...entry, port }, this.config.autoStart);
+      const bridge = new BridgeServer({ config, credentials, localKey });
+      bridge.setUpdating(true);
+      try {
+        await bridge.start();
+        entry.port = port;
+        return bridge;
+      } catch (error) {
+        await bridge.stop();
+        if (!auto || !object(error) || error.code !== "EADDRINUSE") throw error;
+      }
+    }
+    throw new Error("\u6CA1\u6709\u7A7A\u95F2\u7AEF\u53E3\uFF0C\u8BF7\u5728\u9AD8\u7EA7\u8BBE\u7F6E\u4E2D\u66F4\u6362\u672C\u5730\u7AEF\u53E3\u3002");
+  }
+  async save(args, startAfter = false) {
     await this.load();
-    const entry = this.resolveEntry(args.id);
-    const credentials = await this.credentialsFor(entry);
-    if (!credentials) throw new Error(`\u8BF7\u5148\u4E3A\u4E0A\u6E38\u300C${entry.name}\u300D\u4FDD\u5B58 API Key\uFF0C\u518D\u6267\u884C\u6D4B\u8BD5\u8FDE\u63A5\u3002`);
-    const controller = new AbortController();
-    this.active.add(controller);
-    const startedAt = Date.now();
+    const { activeId, autoPort, stagedKey, verify, revision, ...input } = args;
+    this.checkRevision(revision);
+    const { upstreams: entries, config } = parseSavedState(input);
+    const entry = activeId === void 0 ? entries[0] : entries.find((e) => e.id === activeId);
+    if (!entry) throw new Error("\u670D\u52A1\u4E0D\u5B58\u5728\uFF0C\u8BF7\u5237\u65B0\u72B6\u6001\u3002");
+    if (stagedKey !== void 0 && (typeof stagedKey !== "string" || !/^mmsp-stage-[a-f0-9]{32}$/.test(stagedKey))) throw new Error("\u4E34\u65F6\u5BC6\u94A5\u65E0\u6548\uFF0C\u8BF7\u91CD\u65B0\u586B\u5199\u3002");
+    const stage = typeof stagedKey === "string" ? stagedKey : void 0;
+    if (this.bridges.get(entry.id)?.status().active) throw new Error("\u5F53\u524D\u670D\u52A1\u6B63\u5728\u5904\u7406\u8BF7\u6C42\uFF0C\u8BF7\u5728\u5BF9\u8BDD\u7ED3\u675F\u540E\u518D\u4FDD\u5B58\u3002");
+    const old = this.upstreams.find((e) => e.id === entry.id);
+    if (activeId !== void 0 && this.saved) {
+      const others = (list) => JSON.stringify(list.filter((e) => e.id !== activeId));
+      if (others(entries) !== others(this.upstreams)) throw new Error("\u5176\u4ED6\u670D\u52A1\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u914D\u7F6E\u9875\u3002");
+    }
+    const credentials = await this.credentialsFor(entry, stage);
+    if ((startAfter || stage || activeId !== void 0) && !credentials) throw new Error("\u8BF7\u4E3A\u6B64\u670D\u52A1\u5730\u5740\u586B\u5199\u670D\u52A1\u5BC6\u94A5\uFF08API Key\uFF09\u3002");
+    const slots = new Map(this.slots);
+    const retired = [];
+    const changed = /* @__PURE__ */ new Set([entry.id]);
+    for (const prior of this.upstreams) {
+      const next = entries.find((e) => e.id === prior.id);
+      if (JSON.stringify(next) !== JSON.stringify(prior)) changed.add(prior.id);
+      if (!next || next.upstream !== prior.upstream) {
+        if (slots.has(prior.id)) retired.push(slots.get(prior.id));
+        slots.delete(prior.id);
+      }
+    }
+    const previous = this.bridges.get(entry.id);
+    const reuse = !!previous && old?.port === entry.port;
+    const localKey = startAfter || stage ? await this.key() : "";
+    if (credentials && credentials.apiKey === localKey) throw new Error("\u8BF7\u586B\u5199\u670D\u52A1\u5546\u63D0\u4F9B\u7684\u5BC6\u94A5\uFF0C\u4E0D\u80FD\u4F7F\u7528 AiCode \u4E13\u7528\u5BC6\u94A5\u3002");
+    const locked = [];
+    let candidate;
+    let freshSlot;
+    let committed = false;
     try {
-      const models = await listModels({ baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 2e4, signal: controller.signal });
-      this.models = models;
-      const requestedModel = typeof args.model === "string" && args.model.trim() ? args.model.trim() : "";
-      const preferred = requestedModel || models.find((m) => m.id === "gemini-3.8-flash")?.id || models.find((m) => m.id === "deepseek-flash")?.id || models[0]?.id;
-      if (!preferred) throw new Error("\u4E0A\u6E38\u672A\u8FD4\u56DE\u53EF\u7528\u7684\u5BF9\u8BDD\u6A21\u578B");
-      let reply = "";
-      for await (const event of streamResponse({
-        model: preferred,
-        messages: [{ role: "user", content_items: [{ type: "text.done", text: "Reply with OK" }] }],
-        config: { max_tokens: 512, thinking_level: "none" }
-      }, { baseUrl: entry.upstream, apiKey: credentials.apiKey, timeoutMs: 25e3, signal: controller.signal })) {
-        for (const item of event.content_items ?? []) {
-          if (item.type === "text.delta" && typeof item.text === "string") reply += item.text;
+      if (startAfter && !reuse) candidate = await this.reserve(entry, credentials, localKey, entries, autoPort === true);
+      const verification = startAfter && verify === true ? await this.probe(entry, credentials, true) : void 0;
+      for (const id of changed) {
+        const bridge = this.bridges.get(id);
+        if (bridge) {
+          bridge.setUpdating(true);
+          locked.push(bridge);
         }
       }
-      return {
-        ok: true,
-        id: entry.id,
-        name: entry.name,
-        model: preferred,
-        modelsCount: models.length,
-        latencyMs: Date.now() - startedAt,
-        reply: reply.trim().slice(0, 80) || "OK",
-        models: structuredClone(models)
-      };
+      if (stage) {
+        freshSlot = "mmsp-live-" + (0, import_node_crypto3.randomBytes)(16).toString("hex");
+        const result = await this.hostRequest("host.secrets.set", { key: freshSlot, value: JSON.stringify(credentials) });
+        if (result?.ok === false) throw new Error("\u670D\u52A1\u5BC6\u94A5\u5199\u5165\u5931\u8D25\u3002");
+        retired.push(...this.credentialKeys(entry.id));
+        slots.set(entry.id, freshSlot);
+      }
+      await this.persist(entries, config.autoStart, slots);
+      committed = true;
+      for (const id of changed) {
+        this.clearEntry(id);
+        if (startAfter && id === entry.id && reuse) {
+          previous.reconfigure({ config: toBridgeConfig(entry, config.autoStart), credentials, localKey });
+        } else await this.stopOne(id);
+      }
+      if (candidate) {
+        this.bridges.set(entry.id, candidate);
+        candidate.setUpdating(false);
+      }
+      for (const bridge of locked) bridge.setUpdating(false);
+      if (verification) this.recordCheck(verification);
+      for (const key of new Set(retired)) await this.forgetSecret(key);
+      return { ...await this.status(), verification };
+    } finally {
+      if (!committed) {
+        for (const bridge of locked) bridge.setUpdating(false);
+        await candidate?.stop();
+        if (freshSlot && !this.transportError) await this.forgetSecret(freshSlot);
+      }
+    }
+  }
+  async probe(entry, credentials, chat, requested) {
+    if (this.closing || this.active.size >= 4 || this.active.has(entry.id)) throw new Error("\u670D\u52A1\u6B63\u5728\u68C0\u67E5\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002");
+    const controller = new AbortController();
+    this.active.set(entry.id, controller);
+    const startedAt = Date.now();
+    const options = { baseUrl: entry.upstream, apiKey: credentials.apiKey, signal: controller.signal };
+    let phase = "\u6A21\u578B\u76EE\u5F55";
+    try {
+      const models = await listModels({ ...options, timeoutMs: Math.min(entry.timeoutMs, 15e3) });
+      const result = { id: entry.id, name: entry.name, models, modelsCount: models.length };
+      if (!chat) return { ...result, ok: false, model: "", latencyMs: Date.now() - startedAt };
+      if (!models.length) throw new Error("\u6CA1\u6709\u53EF\u7528\u7684\u5BF9\u8BDD\u6A21\u578B\uFF0C\u8BF7\u68C0\u67E5\u8D26\u53F7\u6743\u9650\u3002");
+      const model = typeof requested === "string" && requested.trim() ? requested.trim() : (models.find((m) => /(?:^|[-/])flash(?:$|-)/i.test(m.id)) ?? models[0]).id;
+      if (!models.some((m) => m.id === model)) throw new Error("\u6240\u9009\u6A21\u578B\u4E0D\u5728\u76EE\u5F55\u4E2D\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002");
+      phase = "\u5BF9\u8BDD\u6D4B\u8BD5";
+      const translator = new TurnTranslator(model, DEFAULT_CONFIG.reasoningField);
+      for await (const event of streamResponse({
+        model,
+        messages: [{ role: "user", content_items: [{ type: "text.done", text: "Reply with OK" }] }],
+        config: { max_tokens: Math.min(entry.maxTokensCap || 512, 512), thinking_level: "none" }
+      }, { ...options, timeoutMs: Math.min(entry.timeoutMs, 25e3) })) translator.push(event);
+      if (!translator.result().text.trim()) throw new EmptyResponseError();
+      return { ...result, ok: true, model, latencyMs: Date.now() - startedAt };
+    } catch (error) {
+      const http2 = error instanceof UpstreamError && error.status ? `HTTP ${error.status} \xB7 ` : "";
+      const message = error instanceof EmptyResponseError ? "\u6A21\u578B\u6CA1\u6709\u8FD4\u56DE\u6B63\u6587\uFF0C\u8BF7\u68C0\u67E5\u8F93\u51FA\u4E0A\u9650\u6216\u66F4\u6362\u6A21\u578B\u3002" : safeMessage(error, [credentials.apiKey, this.localKey]);
+      throw new Error(`${phase} \xB7 ${http2}${message}`);
     } finally {
       controller.abort();
-      this.active.delete(controller);
+      this.active.delete(entry.id);
+    }
+  }
+  recordCheck(result) {
+    this.models.set(result.id, result.models);
+    this.errors.delete(result.id);
+    if (result.ok) this.verified.set(result.id, { model: result.model, latencyMs: result.latencyMs, checkedAt: Date.now() });
+  }
+  async checkService(args, chat) {
+    await this.load();
+    this.checkRevision(args.revision);
+    const entry = this.resolveEntry(args.id);
+    const credentials = await this.credentialsFor(entry);
+    if (!credentials) throw new Error("\u8BF7\u5148\u4FDD\u5B58\u670D\u52A1\u5BC6\u94A5\uFF08API Key\uFF09\u3002");
+    if (entry !== this.resolveEntry(entry.id)) throw new Error("\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002");
+    try {
+      const result = await this.probe(entry, credentials, chat, args.model);
+      if (entry !== this.resolveEntry(entry.id)) throw new Error("\u914D\u7F6E\u5DF2\u53D8\u66F4\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002");
+      this.recordCheck(result);
+      return chat ? result : { id: entry.id, name: entry.name, models: result.models };
+    } catch (error) {
+      if (entry === this.upstreams.find((e) => e.id === entry.id)) {
+        this.verified.delete(entry.id);
+        this.errors.set(entry.id, safeMessage(error, [credentials.apiKey, this.localKey]));
+      }
+      throw error;
     }
   }
   session(args) {
@@ -3285,17 +3444,21 @@ var PluginRuntime = class {
     return {
       "ui.status": () => this.status().catch((error) => this.report(error)),
       "ui.save": control((args) => this.save(args)),
-      "ui.saveAndStart": control(async (args) => {
-        await this.save(args);
-        return this.start(typeof args.activeId === "string" ? args.activeId : void 0);
+      "ui.saveAndStart": control((args) => this.save(args, true)),
+      "ui.remove": control((args) => this.remove(args)),
+      "ui.start": control(async (args) => {
+        await this.load();
+        this.checkRevision(args.revision);
+        return this.start(typeof args.id === "string" ? args.id : void 0);
       }),
-      "ui.start": control((args) => this.start(typeof args.id === "string" ? args.id : void 0)),
       "ui.stop": control(async (args) => {
+        await this.load();
+        this.checkRevision(args.revision);
         await this.stop(typeof args.id === "string" ? args.id : void 0);
         return this.status();
       }),
-      "ui.models": (args) => this.getModels(args?.id).catch((error) => this.report(error)),
-      "ui.test": (args) => this.testUpstream(args ?? {}).catch((error) => this.report(error)),
+      "ui.models": (args) => this.checkService(args ?? {}, false).catch((error) => this.report(error)),
+      "ui.test": (args) => this.checkService(args ?? {}, true).catch((error) => this.report(error)),
       "ui.bind": control(async () => {
         await this.load();
         await this.hostRequest("host.clipboard.write", { text: await this.key() });
@@ -3303,27 +3466,23 @@ var PluginRuntime = class {
       }),
       "ui.copyUrl": control(async (args) => {
         await this.load();
+        this.checkRevision(args.revision);
         const entry = this.resolveEntry(args.id);
         const url = `http://127.0.0.1:${entry.port}/v1`;
         await this.hostRequest("host.clipboard.write", { text: url });
         return { ok: true, url };
       }),
       "ui.copyModel": control(async (args) => {
-        if (typeof args.model !== "string" || !this.models.some((model) => model.id === args.model)) throw new Error("Refresh models and select a listed model");
+        await this.load();
+        const entry = this.resolveEntry(args.id);
+        if (typeof args.model !== "string" || !this.models.get(entry.id)?.some((model) => model.id === args.model)) throw new Error("\u8BF7\u5237\u65B0\u5F53\u524D\u670D\u52A1\u7684\u6A21\u578B\u76EE\u5F55\u518D\u590D\u5236\u3002");
         await this.hostRequest("host.clipboard.write", { text: args.model });
         return { ok: true };
       }),
       "hooks.boot": control(async () => {
         await this.load();
         if (!this.config.autoStart) return { started: false };
-        let anyConfigured = false;
-        for (const entry of this.upstreams) {
-          if (entry.enabled && await this.credentialsFor(entry)) {
-            anyConfigured = true;
-            break;
-          }
-        }
-        if (!anyConfigured) return { started: false };
+        if (!this.saved) return { started: false };
         await this.start();
         return { started: true };
       }),
@@ -3341,6 +3500,8 @@ var PluginRuntime = class {
     await this.stop();
     this.localKey = "";
     this.knownUpstreamKeys.clear();
+    this.models.clear();
+    this.verified.clear();
   }
 };
 
@@ -3351,17 +3512,23 @@ if (Number(process.versions.node.split(".")[0]) < 22) throw new Error("MMSP Brid
 var runtime = new PluginRuntime(import_plugin_sdk.hostCall);
 (0, import_plugin_sdk.definePlugin)({ handlers: runtime.handlers() });
 var exiting = false;
-var shutdown = () => {
+var shutdown = (code = 0) => {
   if (exiting) return;
   exiting = true;
   const deadline = setTimeout(() => process.exit(1), 3e3);
   deadline.unref();
-  void runtime.shutdown().then(() => process.exit(0), () => process.exit(1));
+  void runtime.shutdown().then(() => process.exit(code), () => process.exit(1));
 };
-process.on("uncaughtException", () => {
-});
-process.on("unhandledRejection", () => {
-});
-process.once("SIGTERM", shutdown);
-process.once("SIGINT", shutdown);
-process.stdin.once("end", shutdown);
+function fatal(origin) {
+  if (exiting) return;
+  process.stderr.write(`[local.mmsp-bridge] ${origin}; stopping runtime
+`);
+  shutdown(1);
+}
+process.once("uncaughtException", (_error, origin) => fatal(origin));
+process.once("unhandledRejection", () => fatal("unhandledRejection"));
+process.stdout.once("error", () => fatal("stdout disconnected"));
+process.stdin.once("error", () => fatal("stdin disconnected"));
+process.once("SIGTERM", () => shutdown());
+process.once("SIGINT", () => shutdown());
+process.stdin.once("end", () => shutdown());
